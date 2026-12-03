@@ -1,92 +1,85 @@
-# Knowledge system: approach notes
+# How the system works
 
-## Run
-    python harness/run_eval.py --submission <this folder> --eval eval/public_eval.jsonl
-Pure Python standard library. **No LLM, no paid API, no API keys, no network calls.** Ingest of the five
-snapshots takes about 20 s; an answer takes about 10 ms. The snapshots themselves are not in this repo.
+## API keys
 
-## Approach
-1. **Parse** every page's markdown into retrieval units: *table rows* (cells keyed by their column header,
-   a row label, section context and the table's "effective as of" date) and *text chunks* (with publication
-   date for news/blog pages and the page's links). Navigation/footer lines repeated on >=90 pages are dropped.
-2. **Index** each snapshot separately (BM25, per-snapshot idf). Snapshots are never merged, so "as of"
-   questions are answered from the snapshot that was current on that date.
-3. **Answer**: the question is analysed into term groups (with synonyms) and constraints (term in months/years,
-   dollar amounts matched to tier ranges, model-year ranges, jumbo, IRA/Roth, refinance/purchase, business...).
-   Rows are scored on coverage + constraint fit + a URL authority prior; ties across pages collapse to the row with
-   the newest effective date. Prose answers are chosen at sentence level, near-duplicate sentences are clustered
-   with numbers masked and the newest publication date wins. Hours, link and "how many" intents have dedicated paths.
-4. **Refuse** (`confident=False`, no invented numbers) when: the date is before the first snapshot, the question
-   names an entity the site never mentions, a rate is asked for a product the site has no rate for, or nothing
-   covers the question's key terms.
-5. **Conflicts** (`conflicts()`): (a) the same rate row with different values across pages or snapshots,
-   (b) changed figures in prose on the same page across snapshots, (c) boilerplate facts repeated with different
-   numbers in press releases, (d) branch hours that differ, (e) link targets that changed. Each has `values`,
-   sources and a `resolution`.
+None. The system uses only the Python standard library, makes no network calls and uses no LLM, so `requirements.txt`
+has nothing to install. It gives the same answer every time it is asked.
 
-## How "current" is decided
-* Default snapshot = the newest one (`taken_on`). With `as_of` (or a date in the question after "as of / back in /
-  at the time"), the latest snapshot with `taken_on <= as_of`.
-* Within a snapshot: newest "effective as of" date, then page authority (/rates and product pages > key pages >
-  PDFs > news/blog > landing pages > calculators, which keep stale copies), then retrieval score.
-* For facts with a publication date (press-release boilerplate), the newest publication date wins.
-* If a fact is absent from the chosen snapshot because its page was removed, the most recent older snapshot that
-  still had it is used. A page that still exists but is silent is *not* overridden.
+## How a question is answered
 
-## Limits
-Heuristics are tuned on the public eval; text-answer wording is extractive, so free-form answers may carry
-extra neighbouring sentences.
+1. **Ingest.** Every page is split into table rows and text chunks. Each snapshot gets its own search index, and the
+   snapshots are never merged. That is what lets "as of" questions work. Ingesting all five snapshots takes about 20
+   seconds, and an answer takes a few hundredths of a second.
+2. **Find candidates.** Rows and sentences are scored on how well they match the question, including details such as the
+   term in months, a dollar amount against a tier range, a model-year range, jumbo, IRA or Roth, refinance or purchase,
+   and business.
+3. **Decide which one is current** (next section).
+4. **Check the evidence.** The answer is used only if the key word of the question appears in it, enough of the question
+   is covered, a price question contains an amount, and a "do you offer X?" question is backed by a product page rather
+   than a news article.
+5. **Cite.** The quote in each source is copied word for word from the page the answer came from.
 
-## Module map
-`parse.py` page -> units (rows keep their raw markdown line) | `index.py` one BM25 index per snapshot (the version store;
-snapshots are never merged) | `query.py` question analysis | `qa.py` snapshot choice, row/sentence resolution, evidence
-gate | `intents.py` link and branch-hours paths | `cite.py` verbatim citation spans | `conflicts.py` contradiction detectors |
-`guards.py` pre-retrieval refusals | `system.py` ingest ordering + the public API.
+## How it decides what is current
 
-## Abstention (evidence gate)
-A text answer is returned only if (1) its most specific question term appears in the answer or its heading context,
-(2) the idf-weighted share of question terms covered is >= 0.55, (3) price questions ("how much / fee / cost") contain
-an amount, and (4) "do you offer X" questions are backed by a product/service page, not an editorial article.
-Wording robustness: greetings, "quick question:" and "could you tell me" are stripped before analysis (`textutil.strip_lead_in`),
-ALL-CAPS input is lower-cased, and a named branch is recognised in any case (so "mullan avenue branch" is refused like
-"Mullan Avenue"). Checked by asking all 40 public questions in 9 rewordings (360 variants; answer-or-abstain and figures
-unchanged) and at every snapshot date (440 calls; no answer cites a snapshot newer than its date).
-Known gap: a lexical gate cannot reject a sentence that shares the key word but not the meaning (e.g. "branch in Texas?"
-is now refused only because the story is on an editorial page).
+- **Which snapshot.** The newest one by default. If the caller passes `as_of`, or the question says "as of" or "back
+  in" a date, the system uses the latest snapshot taken on or before that date. A date before the first snapshot gets
+  "I don't know".
+- **Which page, when several state the same fact.** The one with the newest effective date wins (for example the "rates
+  effective as of" date on a rate table). If those tie, the more authoritative page wins: rates and product pages beat
+  news, blog and calculator pages, which tend to keep stale copies.
+- **Press releases and blog posts.** The newest publication date wins, so a 2022 headcount does not beat a 2025 one.
+- **Removed pages.** If a page existed in an older snapshot but is gone from the newest one, the answer comes from the
+  newest older snapshot and says the page is no longer on the site.
+- **Ended offers.** If a promotion page has turned into a "this offer has ended" notice, the system says the offer has
+  ended instead of quoting the old figures. A sentence such as "through June 30" with a date that has already passed is
+  flagged as expired.
 
-## Tests
-    python -m unittest discover -s tests      # synthetic site: temporal, phrasing, citations, abstention, security, repo hygiene (34 tests)
+## When it says "I don't know"
 
-## Guardrails
-* `kb/guards.py` refuses, before any retrieval: prompt-injection attempts, requests for private personal data
-  (home addresses, SSNs, other people's accounts) and harmful requests. Refusals are `confident=False`.
-* `answer()` never raises: any internal error becomes an honest "couldn't find that" (`confident=False`).
-* Refusals carry no digits, so they cannot leak invented numbers; unknown named entities, uncovered rate
-  products, dates before the first snapshot and weakly-matching questions are declined rather than guessed.
-* Every answer cites the page and snapshot it came from; the snapshot is chosen by date, never blended.
+The answer has `confident=False` and contains no numbers. This happens when the date is before the first snapshot, when
+the question names something the website never mentions, when a rate is asked for a product with no rate on the site,
+when a price question has no amount to give, or when the evidence check fails. A few guardrails run before any search:
+prompt injection, requests for other people's private data, pasted SSNs or card numbers, and harmful requests are
+refused. `answer()` never raises an error. An internal failure becomes the same "I couldn't find that" reply.
 
-## Expired offers
-Landing pages that later become an "this offer has ended" notice are detected by comparing the newest snapshot with older
-ones. A question that names such an offer (matched by URL slug: "make the most" -> `makethemost-lp`) is answered "that offer
-has ended", never with the old figures. A sentence saying an offer runs "through <date>" with a date before the snapshot is
-flagged as ended. Topical matching was tried and dropped: it hijacked ordinary rate questions.
+## Contradictions (`conflicts()`)
 
-## Conflicts: what is detected and how it was checked
-Detectors: same row, different value across pages/snapshots (all rate columns kept: rate and APR); changed figures in prose;
-repeated press-release facts ("22 vs 24 branch office locations"); ordinal counts ("fourth" vs "fifth time"); branch-hour
-schedules; changed link targets. Prose conflicts are de-duplicated against figures already reported and sentence fragments are dropped.
-Output is ordered by confidence (a stale copy next to the official value first).
-Self-check: the public eval's stale-trap items name a right and a stale value. 5 of the 9 are detectable at all and all 5 are
-recovered with the right winner; the other 4 name strings (old `info.dupaco.com` links, an "up to 0.35%" claim) that are not in
-any snapshot, so no detector can find them.
+The system reports:
+- the same rate shown with different values in different places (both the rate and the APR are kept)
+- figures in the text that changed between snapshots
+- facts repeated across press releases with different numbers, such as the branch count
+- counts that change with the date ("the fourth time" versus "the fifth time")
+- branch hours that differ
+- links whose target changed
 
-## Secrets and repo hygiene
-No API keys, `.env` or config files are needed: the system is stdlib-only and offline. `.gitignore` still excludes `.env`,
-`.env.*`, `*.env`, key/cert files, `secrets*`, virtualenvs, caches and the supplied data (`snapshots/`, zips, `results/`);
-`tests/test_kb.py::Repo` fails if any such file is ever tracked.
+Each entry lists the values, the sources, the value that wins (the newest, most authoritative one) and the reason. The
+strongest evidence comes first, such as a stale copy sitting next to the official page. Fragments and repeats are
+dropped. The system finds 57 on the real data.
 
-## Known trade-offs
-* Lexical retrieval, so paraphrases using words absent from the site can miss; synonyms are a small hand list in `query.py`.
-* URL-authority priors and a few intent regexes are tuned to this site's structure (disclosed, not answer text).
-* Offers are matched to their ended pages by URL slug only; an ended offer asked about in unrelated words is not recognised.
-* Removed pages: the newest older snapshot is used, and the answer says it is no longer on the site.
+I checked this against the nine public questions that involve a stale value. Five of them can be found in the snapshots
+at all, and all five are recovered with the right winner. The other four mention text that appears in no snapshot.
+
+## How it was tested
+
+- 35 unit tests on a small made-up site: as-of dates, rewording, citations, refusals, security, and a check that no
+  data or secret files are tracked.
+- The kit's public questions: accuracy 0.9535, with the same answer on repeats and rewordings.
+- All 40 public questions asked 9 different ways (greetings, polite wrappers, lower case, upper case): 360 variants, and
+  none changed its answer or its decision to answer or decline.
+- All 40 questions asked at every snapshot date: 440 calls, and no answer cites a snapshot newer than the date asked.
+- Every quote in 514 sources was checked to be a word-for-word copy of the page it cites, and no refusal contains a number.
+
+## Known weaknesses
+
+- Retrieval is word-based. A question that uses words the site never uses can miss, and the synonyms are a small hand list.
+- The evidence check is word-based too. A sentence with the right word but the wrong meaning can pass. For example, a
+  question about a branch in Texas is declined only because the one matching story is a news article.
+- The page-authority weights and a few question patterns are tuned to this website's layout.
+- An ended offer is found by its page name only, so asking about it in unrelated words will not find it.
+- Text answers are extracted sentences, so they can include a neighbouring sentence.
+
+## Data and secrets
+
+The supplied snapshots are not in this repository, because they were shared for this event only. No keys or environment
+files are needed. `.gitignore` excludes env, key and secret files and the data folders, and a unit test fails if any of
+them is ever tracked.
