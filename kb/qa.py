@@ -15,6 +15,7 @@ from collections import defaultdict
 
 from .index import SnapIndex
 from .parse import Unit, url_path
+from .cite import MAX_QUOTE, literal_span
 from .textutil import (DATE_LONG, STOP, money_values, parse_as_of_from_text, stem, tokenize)
 
 try:  # contract types live in the harness; fall back to local copies so the module is importable anywhere
@@ -22,218 +23,17 @@ try:  # contract types live in the harness; fall back to local copies so the mod
 except Exception:  # pragma: no cover
     from .contract_fallback import Answer, Source  # type: ignore
 
-# ----------------------------------------------------------------------------- query analysis
-SYN = {
-    "cd": ["certificate"], "certificate": ["certificate"], "mortgage": ["home", "purchase", "conventional", "fixed"],
-    "recognition": ["recogniz", "award", "ranked", "named"], "recognize": ["recognition", "award"], "recognized": ["recognition", "award"],
-    "forbes": ["forbes"], "eligible": ["eligibility", "charter", "residents", "counties", "serves"],
-    "interest": ["rate", "dividend", "apy", "apr"], "rate": ["apr", "apy", "dividend", "yield"],
-    "apr": ["rate"], "apy": ["yield", "dividend"], "dividend": ["rate", "apy"], "yield": ["apy", "dividend"],
-    "car": ["auto", "vehicle"], "auto": ["vehicle", "car"], "vehicle": ["auto", "car"],
-    "branch": ["location", "office"], "location": ["branch"], "office": ["branch"],
-    "address": ["locate", "location"], "hour": ["open"], "open": ["hour"],
-    "wallet": ["pay"], "refi": ["refinance"], "heloc": ["home", "equity", "line"],
-    "fee": ["charge", "cost"], "cost": ["fee", "charge"], "charge": ["fee"],
-    "join": ["become", "member", "membership"], "eligible": ["eligibility", "who", "member"],
-    "eligibility": ["eligible"], "ira": ["retirement"], "student": ["education", "college"], "university": ["college", "school", "student"],
-    "update": ["change", "correct"], "contact": ["call", "phone"], "information": ["info"],
-}
-LIGHT = {"share", "offer", "charge", "pay", "earn", "get", "give", "use", "make", "take", "work", "tier", "balance", "option",
-         "level", "type", "product", "program", "still", "available", "info", "information", "detail", "say", "look", "set", "new",
-         "become", "go", "going", "thing", "want", "help", "ask", "check", "provide", "link", "see", "tell", "list", "name", "number"}
-STRUCT = {"tier", "balance", "amount", "term", "level", "range", "bracket"}
-GENERIC = {"rate", "account", "loan", "apr", "apy", "dividend", "interest", "credit", "card", "dupaco", "member", "membership"}
-RATE_WORDS = {"rate", "apr", "apy", "dividend", "interest", "yield", "percent", "percentage"}
-NUMW = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
-        "eleven": 11, "twelve": 12, "fifteen": 15, "seventeen": 17, "eighteen": 18, "twenty": 20, "thirty": 30}
-TERM_RE = re.compile(r"(\d+)\s*[- ]?\s*(month|months|mo|mos|year|years|yr|yrs|y)\b", re.I)
-MODEL_CTX = re.compile(r"vehicle|auto|car\b|truck|motorcycle|model|suv|rv\b|boat|recreational|loan", re.I)
-CHANGE_RE = re.compile(r"\b(chang(?:e|ed|es|ing)|used to|previous(?:ly)?|earlier|history|historical|went (?:up|down)|"
-                       r"increas(?:e|ed)|decreas(?:e|ed)|compared? (?:to|with)|differ(?:ent|ence)?|trend|over time|before)\b", re.I)
-LIST_RE = re.compile(r"\b(what|which)\b.*\b(cards|accounts|loans|certificates|products|options|types|rates)\b|\ball\b|\blist\b|"
-                     r"\bdo you offer\b|\bdo you have\b|\brates for the\b|\b(rates|apys|aprs)\b", re.I)
-
-
-def _numword_norm(q: str) -> str:
-    return re.sub(r"\b(" + "|".join(NUMW) + r")\b", lambda m: str(NUMW[m.group(1).lower()]), q, flags=re.I)
-
-
-class QInfo:
-    pass
-
-
-def analyze(q: str, idx_vocab: set[str] | None = None) -> QInfo:
-    qi = QInfo()
-    qi.raw = q
-    ql = q.lower().replace("–", "-").replace("’", "'")
-    # strip date phrases so "May 2026" does not become model-year / term constraints
-    qd = DATE_LONG.sub(" ", ql)
-    qn = _numword_norm(qd)
-    qi.lower = ql
-    qi.terms = set()
-    for m in TERM_RE.finditer(qn):
-        n, u = int(m.group(1)), m.group(2).lower()
-        if u.startswith("y"):
-            qi.terms |= {("year", n), ("month", n * 12)}
-        else:
-            qi.terms |= {("month", n)}
-    qi.amounts = money_values(qd)
-    for m in re.finditer(r"(?<![\d$.,])(\d{1,3}(?:,\d{3})+|\d{4,7})(?![\d%.]*\s*(?:%|month|year))", qd):
-        v = float(m.group(1).replace(",", ""))
-        if not (1900 <= v <= 2035) and v not in qi.amounts:
-            qi.amounts.append(v)
-    for m in re.finditer(r"\b(\d{2,4})\s?k\b", qd):
-        v = float(m.group(1)) * 1000
-        if v not in qi.amounts:
-            qi.amounts.append(v)
-    qi.amounts = [a for a in qi.amounts]
-    qi.years = []
-    if MODEL_CTX.search(qd):
-        qi.years = [int(y) for y in re.findall(r"\b(19[89]\d|20[0-3]\d)\b", qd) if int(y) <= 2030]
-    toks = [t for t in tokenize(qn)]
-    qi.toks = toks
-    qi.flags = set(t for t in toks)
-    qi.words = set(re.findall(r"[a-z]+", ql))
-    qi.rate_intent = bool(qi.words & {"rate", "rates", "apr", "apy", "dividend", "interest", "yield", "aprs", "apys"}) or "%" in ql
-    qi.hours_intent = bool(re.search(r"\b(hours?|open|opens|closes?|closing)\b", ql)) and bool(re.search(r"lobby|drive|branch|teller|atm|open|hours", ql)) \
-        and not re.search(r"\bhy-?vee\b|how (?:do|can) i open|open (?:an? )?(?:account|checking|savings)", ql)
-    qi.link_intent = bool(re.search(r"\b(link|url|website|web site|webpage|web page|site)\b", ql)) or bool(re.search(r"how (?:do|can) i (?:join|apply|sign up|enroll)", ql))
-    qi.change_intent = bool(CHANGE_RE.search(ql)) and not re.search(r"\bbefore\b.*\b(apply|open)", ql)
-    qi.superlative = "max" if re.search(r"\b(highest|best|top|maximum|max|largest|greatest)\b", ql) else ("min" if re.search(r"\b(lowest|cheapest|smallest|least)\b", ql) else None)
-    qi.jumbo = "jumbo" in qi.words
-    qi.special = "special" in qi.words or "specials" in qi.words
-    qi.business = bool(re.search(r"\bbusiness|commercial|small business\b", ql))
-    qi.refi = bool(re.search(r"refinanc|\brefi\b", ql))
-    qi.ira = bool(re.search(r"\b(ira|roth|traditional|retirement)\b", ql))
-    qi.roth = "roth" in qi.words
-    qi.trad = "traditional" in qi.words
-    qi.intro = bool(re.search(r"intro|balance transfer|promo|90 day|first 90", ql))
-    qi.lastyear = bool(re.search(r"last year|previous year|prior year|this year", ql))
-    qi.how_many = bool(re.search(r"\bhow many\b|\bnumber of\b|\bcount\b", ql))
-    qi.listy = bool(LIST_RE.search(ql)) and not qi.terms and not qi.amounts and not qi.years
-    # term groups (primary token, alternatives)
-    groups = []
-    seen = set()
-    for t in toks:
-        if t in seen:
-            continue
-        seen.add(t)
-        alts = [t] + [tokenize(a)[0] if tokenize(a) else a for a in SYN.get(t, [])]
-        groups.append(alts)
-    qi.groups = groups
-    qi.proper = [w for w in re.findall(r"(?<![.?!]\s)(?<!^)\b([A-Z][a-z]{3,})\b", q)]
-    return qi
-
-
-# ----------------------------------------------------------------------------- row-level helpers
-RANGE_RE = [
-    (re.compile(r"\$\s?([\d,]+(?:\.\d+)?)\s*[-–]\s*\$?\s?([\d,]+(?:\.\d+)?)"), "range"),
-    (re.compile(r"\$\s?([\d,]+(?:\.\d+)?)\s*\+"), "plus"),
-    (re.compile(r"\$\s?([\d,]+(?:\.\d+)?)\s*(?:or less|and under|or under)", re.I), "less"),
-    (re.compile(r"\$\s?([\d,]+(?:\.\d+)?)\s*(?:or more|and (?:up|over|above))", re.I), "plus"),
-]
-
-
-def _f(x: str) -> float:
-    return float(x.replace(",", ""))
-
-
-def row_range(label: str):
-    for rx, kind in RANGE_RE:
-        m = rx.search(label)
-        if m:
-            if kind == "range":
-                return (_f(m.group(1)), _f(m.group(2)))
-            if kind == "plus":
-                return (_f(m.group(1)), math.inf)
-            return (0.0, _f(m.group(1)))
-    return None
-
-
-def row_terms(text: str) -> set:
-    out = set()
-    for m in TERM_RE.finditer(_numword_norm(text.lower())):
-        n, u = int(m.group(1)), m.group(2).lower()
-        out.add(("year", n) if u.startswith("y") else ("month", n))
-    return out
-
-
-def row_model_range(label: str):
-    m = re.search(r"(20\d\d)\s*[-–]\s*(\d{2,4})", label)
-    if m:
-        a = int(m.group(1))
-        b = int(m.group(2))
-        b = b if b > 100 else (a // 100) * 100 + b
-        return (a, b)
-    m = re.search(r"(20\d\d|19\d\d)\s+model year(?:s)?(\s*\(and older\))?", label, re.I)
-    if m:
-        y = int(m.group(1))
-        return (0, y) if m.group(2) else (y, y)
-    return None
-
-
-def num_of(v: str):
-    m = re.search(r"(\d+(?:\.\d+)?)\s*%", v)
-    return float(m.group(1)) if m else None
-
-
-def norm_label(s: str) -> str:
-    s = s.lower().replace("–", "-")
-    s = re.sub(r"(\d),(\d{3})", r"\1\2", s)
-    return re.sub(r"[^a-z0-9$.+ ]", " ", s).strip()
-
-
-def _toks_all(u: Unit) -> set:
-    s = getattr(u, "_tset", None)
-    if s is None:
-        s = set(u.toks) | set(tokenize(u.ctx)) | set(tokenize(u.label))
-        u._tset = s
-    return s
-
-
-def split_sentences(txt: str) -> list[str]:
-    t = re.sub(r"\b([ap])\.m\.", r"\1<M>", txt, flags=re.I)
-    t = re.sub(r"\b(St|Dr|Mr|Mrs|Ms|Ave|Blvd|Rd|Ln|Hwy|U\.S|No|Inc)\.", r"\1<D>", t)
-    t = re.sub(r"(?<=\d)\.(?=\d)", "<P>", t)
-    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9$\"“(])", t)
-    out = []
-    for p in parts:
-        p = p.replace("<M>", ".m.").replace("<D>", ".").replace("<P>", ".").strip()
-        if p:
-            out.append(p)
-    return out
-
-
-def masked(st: str) -> set:
-    return {("#" if t[0].isdigit() else t) for t in tokenize(st)}
-
-
-def jaccard(a: set, b: set) -> float:
-    if not a or not b:
-        return 0.0
-    return len(a & b) / len(a | b)
-
-
-# ----------------------------------------------------------------------------- engine
-MONTH_RE = re.compile(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,\s*\d{4})?|\b\d{1,2}/\d{1,2}/\d{2,4}\b", re.I)
-QUALIFIER = {"bright", "holiday", "health", "hsa", "high", "yield", "money", "market", "launchpad", "name", "business",
-             "youth", "kid", "minor", "ira", "roth", "traditional", "certificate", "jumbo", "club", "investor", "choice"}
-URL_STOP = {"www", "dupaco", "com", "personal", "business", "https", "http", "html"}
-
-
-def url_tokens(u: Unit) -> set:
-    s = getattr(u, "_utok", None)
-    if s is None:
-        s = {t for t in tokenize(url_path(u.url).replace("/", " ").replace("-", " ")) if t not in URL_STOP}
-        u._utok = s
-    return s
+from .query import (
+    GENERIC, LIGHT, MONTH_RE, QInfo, QUALIFIER, STRUCT, _toks_all, analyze, jaccard, masked, norm_label, num_of, row_model_range, row_range, row_terms, split_sentences, url_tokens,
+)
+from .intents import IntentMixin
 
 
 AS_OF_RE = re.compile(r"\bas of\b|\bback in\b|\bat the time\b|\b(was|were|did)\b.*\b(on|in)\b\s+(\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2}|[A-Z][a-z]+\.?\s+(\d{1,2},?\s+)?\d{4})", re.I)
 MONTH_NAMES = {"january","february","march","april","june","july","august","september","october","november","december"}
 
 
-class QAEngine:
+class QAEngine(IntentMixin):
     def __init__(self, snaps: list[SnapIndex]):
         self.snaps = snaps
         self.vocab_all: set[str] = set()
@@ -372,7 +172,10 @@ class QAEngine:
         for k in range(start - 1, -1, -1):
             b = self._answer1(question, None, self.snaps[k])
             if b.confident and b.sources and not any(src.url in self.snaps[-1].page_text for src in b.sources):
-                return b          # only when the page no longer exists; otherwise the newer page is silent on purpose
+                # only when the page no longer exists; otherwise the newer page is silent on purpose
+                gone = f"(Last published on our website as of {self.snaps[k].taken_on}; this page is no longer on the site, so it may be out of date.)"
+                return Answer(text=f"{b.text} {gone}", sources=b.sources, confident=True,
+                              conflict_note=b.conflict_note or "Source page removed from the website after this snapshot.")
         return a
 
     def _answer1(self, question: str, as_of: str | None, forced) -> Answer:
@@ -432,6 +235,32 @@ class QAEngine:
     @staticmethod
     def _rowish(qi):
         return bool(qi.terms or qi.amounts or qi.years or qi.superlative or qi.listy)
+
+    SUPPORT_MIN = 0.55
+
+    def _supported(self, qi: QInfo, idx: SnapIndex, toks: set) -> bool:
+        """Evidence gate: the answer's text/context must contain the question's most specific term
+        (highest idf, ignoring generic words) and cover enough of the question overall."""
+        groups = [g for g in qi.groups if g[0] not in LIGHT and g[0] not in GENERIC and g[0] not in STRUCT]
+        if not groups:
+            return True
+        rare = max(groups, key=lambda g: idx.idf.get(g[0], 0.0) or 6.0)
+        if rare[0] not in toks and not any(a in toks for a in rare[1:]):
+            return False
+        return self._cov(qi, idx, toks, groups) >= self.SUPPORT_MIN
+
+    @staticmethod
+    def _quote(idx, u, sentence: str) -> str:
+        """Verbatim slice of the cited page (rows: their markdown line) so every citation can be checked."""
+        if u.kind == "row":
+            return u.raw[:MAX_QUOTE]
+        md = idx.page_text.get(u.url, "")
+        parts = sorted(sentence.split(" ; "), key=len, reverse=True)   # merged short lines were joined with ' ; '
+        for cand in [sentence, *parts, sentence[:160], *split_sentences(u.text)]:
+            q = literal_span(md, cand)
+            if q:
+                return q
+        return ""
 
     def _idk(self, text: str, sources=None) -> Answer:
         return Answer(text=text, sources=sources or [], confident=False)
@@ -494,7 +323,7 @@ class QAEngine:
             lines.append(u.text)
             for uu in same[:4]:
                 if uu.url not in [s.url for s in srcs]:
-                    srcs.append(Source(url=uu.url, snapshot_id=idx.snapshot_id, quote=uu.text[:200]))
+                    srcs.append(Source(url=uu.url, snapshot_id=idx.snapshot_id, quote=self._quote(idx, uu, uu.text)))
             if conflicted:
                 others = [m for _, m in members if self._vals(m) != self._vals(u)]
                 if others:
@@ -521,7 +350,7 @@ class QAEngine:
             return [num_of(c) for k, c in u.cells.items() if k in ("APY", "APR", "Dividend Rate", "Rate") and num_of(c) is not None]
         hit = [u for u in rows if any(abs(r - v) < 1e-9 for r in rates(u))]
         top = max(rows, key=lambda u: max(rates(u) or [-1]))
-        srcs = [Source(url=top.url, snapshot_id=idx.snapshot_id, quote=top.text[:200])]
+        srcs = [Source(url=top.url, snapshot_id=idx.snapshot_id, quote=self._quote(idx, top, top.text))]
         if hit:
             return Answer(text="Yes: " + "; ".join(u.text for u in hit[:4]), sources=srcs, confident=True)
         others, seen = [], set()
@@ -669,21 +498,29 @@ class QAEngine:
                 if re.findall(r"\d[\d,.]*", x[3]) != re.findall(r"\d[\d,.]*", st) and x[3] not in text:
                     text += " (Earlier figure: " + x[3] + ")"
                     break
-        srcs = [Source(url=u.url, snapshot_id=idx.snapshot_id, quote=st[:200])]
+        srcs = [Source(url=u.url, snapshot_id=idx.snapshot_id, quote=self._quote(idx, u, st))]
         for x in group[1:6]:
             if x[4].url not in [s.url for s in srcs] and set(tokenize(x[3])) == bset:
-                srcs.append(Source(url=x[4].url, snapshot_id=idx.snapshot_id))
+                srcs.append(Source(url=x[4].url, snapshot_id=idx.snapshot_id, quote=self._quote(idx, x[4], x[3])))
         note = None
         diff = [x for x in group[1:] if re.findall(r"\d[\d,.]*", x[3]) != re.findall(r"\d[\d,.]*", st)]
         if diff:
             note = f"Other pages word this differently ({url_path(diff[0][4].url)}); using the most recent source."
         text = self._companion(qi, idx, text)
+        asks_price = re.search(r"\bhow much\b|\b(cost|costs|fee|fees|price|charge|charged)\b", qi.lower)
+        if asks_price and not re.search(r"\$\s?\d|\d\s?%", text):
+            return self._idk("I couldn't find an amount for that on our website, so I don't want to guess. Please contact us.")
+        asks_offer = re.match(r"\s*(do|does|can|could)\b.*\b(offer|have|support|provide|accept)\b|\s*(is|are) there\b", qi.lower)
+        if asks_offer and u.prior < 0.9:
+            return self._idk("I couldn't confirm that from our product pages, so I don't want to guess. Please contact us.")
+        if not self._supported(qi, idx, set(tokenize(text)) | set(tokenize(u.ctx))):
+            return self._idk("I couldn't find that on our website, so I don't want to guess. Please contact us.")
         return Answer(text=text, sources=srcs, confident=True, conflict_note=note)
 
     COMPANIONS = [
         # membership eligibility: the join page lists the criteria, the boilerplate names the charter-area states
         (re.compile(r"eligib|who can join|can i join|qualif\w*\s+(?:for|to)\s+(?:join|member)|become a member", re.I),
-         "serves residents counties Iowa Illinois Wisconsin"),
+         "serves residents counties states"),
     ]
 
     def _companion(self, qi, idx, text: str) -> str:
@@ -701,104 +538,3 @@ class QAEngine:
                 if best and best[0][0] >= 0.8 and best[1] not in text:
                     text += " " + best[1]
         return text
-
-    # -- link / URL questions
-    LINK_SKIP = {"link", "url", "website", "site", "page", "webpage", "use", "see", "web", "good", "best", "right", "access", "visit", "go", "address"}
-    ACTION_RE = re.compile(r"\b(apply|open|join|enroll|sign|register|start|begin|become)\b", re.I)
-
-    def _answer_link(self, qi, idx, cands) -> Answer | None:
-        groups = [g for g in qi.groups if g[0] not in self.LINK_SKIP and g[0] not in LIGHT]
-        if not groups:
-            return None
-        ws = {t for g in groups for t in g}
-        action = bool(self.ACTION_RE.search(qi.lower))
-        best = None
-        for s, u in cands:
-            if u.kind != "text":
-                continue
-            ucov = self._cov(qi, idx, _toks_all(u) | url_tokens(u), groups) * min(1.2, u.prior)
-            link_scores = []
-            for name, href in u.links or []:
-                if href.startswith(("tel:", "mailto:")) or "dupaco.com" not in href:
-                    continue
-                ht = set(tokenize(name)) | set(tokenize(re.sub(r"https?://", "", href).replace("/", " ").replace(".", " ").replace("-", " ").replace("?", " ").replace("=", " ")))
-                host = re.sub(r"^https?://", "", href).split("/")[0]
-                sc = len(ht & ws)
-                if host.startswith("www.dupaco.com") and not action:
-                    sc += 1
-                elif not host.startswith("www.dupaco.com") and not action:
-                    sc -= 1
-                if action and not host.startswith("www.dupaco.com") and (ht & ws):
-                    sc += 1
-                link_scores.append((sc, href))
-            top_link = max(link_scores) if link_scores else (0, None)
-            total = ucov + 0.15 * max(0, top_link[0])
-            if best is None or total > best[0]:
-                best = (total, ucov, u, sorted(link_scores, reverse=True))
-        if best is None or best[1] < 0.3:
-            return None
-        total, ucov, u, links = best
-        hrefs = []
-        for sc, h in links:
-            if h not in hrefs and sc > 0:
-                hrefs.append(h)
-        # always anchor the answer to the page that holds the information as well
-        if hrefs:
-            txt = "Use this link: " + ", ".join(hrefs[:2])
-            if url_path(u.url) in ("/rates", "/business-rates"):
-                txt += f" (current rates are also on {u.url})"
-            else:
-                txt += f" (see {u.url})"
-        else:
-            txt = f"You can find that here: {u.url}"
-        return Answer(text=txt, sources=[Source(url=u.url, snapshot_id=idx.snapshot_id, quote=u.text[:160])], confident=True)
-
-    # -- hours
-    TIME_RE = re.compile(r"\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?", re.I)
-    PLACE_SKIP = {"avenue", "street", "branch", "dupaco", "lobby", "hour", "ave", "road", "drive", "monday", "friday", "saturday", "sunday", "location"}
-
-    def _answer_hours(self, qi, idx, cands) -> Answer | None:
-        place = []
-        for w in re.findall(r"(?<![.?!]\s)(?<!^)\b([A-Z][a-zA-Z]{3,})\b", qi.raw):
-            tk = tokenize(w)
-            if tk and tk[0] not in self.PLACE_SKIP and tk[0] not in STOP:
-                place.append(tk[0])
-        blocks = []
-        for s, u in cands:
-            if u.kind != "text" or len(self.TIME_RE.findall(u.text)) < 3:
-                continue
-            if not re.search(r"lobby|drive|branch hours|hours", u.text, re.I) or "Monday" not in u.text:
-                continue
-            if place:
-                hay = set(tokenize(u.text)) | url_tokens(u) | set(tokenize(idx.page_title.get(u.url, "")))
-                if not all(p in hay for p in place):
-                    continue
-            blocks.append((s, u))
-        if not blocks:
-            if place:
-                return self._idk("I couldn't find published hours for that branch on our website. Please contact us or use the branch locator on the contact page.")
-            return None
-        sig_seen, out = set(), []
-        for s, u in sorted(blocks, key=lambda x: -x[0] * x[1].prior):
-            m = re.search(r"((?:Lobby|Drive-?up)\b.*)", u.text, re.I | re.S)
-            seg = (m.group(1) if m else u.text)
-            seg = re.sub(r"\s*;\s*ABOUT DUPACO.*", "", seg, flags=re.I | re.S).replace(" ; ", " ").strip()[:330]
-            sig = re.sub(r"\W+", "", seg.lower())[:80]
-            if sig in sig_seen:
-                continue
-            sig_seen.add(sig)
-            out.append((s, u, seg))
-            if len(out) >= (2 if place else 3):
-                break
-        lines = ["Hours vary by branch. Examples from our branch pages:" if not place else "Hours listed for that branch:"]
-        srcs = []
-        for s, u, seg in out:
-            lines.append(f"- {seg}")
-            srcs.append(Source(url=u.url, snapshot_id=idx.snapshot_id, quote=seg[:160]))
-        for extra in ("https://www.dupaco.com/contact",):
-            if extra not in [x.url for x in srcs] and any(x.url == extra for x in [Source(url=extra)]):
-                srcs.append(Source(url=extra, snapshot_id=idx.snapshot_id))
-        if not place:
-            lines.append("Which branch are you interested in? I can look up that location.")
-        return Answer(text="\n".join(lines), sources=srcs, confident=True,
-                      conflict_note="Different branches publish different schedules; no single set of hours applies to every branch.")

@@ -37,6 +37,22 @@ snapshots takes about 20 s; an answer takes about 10 ms. The snapshots themselve
 Heuristics are tuned on the public eval; text-answer wording is extractive, so free-form answers may carry
 extra neighbouring sentences.
 
+## Module map
+`parse.py` page -> units (rows keep their raw markdown line) | `index.py` one BM25 index per snapshot (the version store;
+snapshots are never merged) | `query.py` question analysis | `qa.py` snapshot choice, row/sentence resolution, evidence
+gate | `intents.py` link and branch-hours paths | `cite.py` verbatim citation spans | `conflicts.py` contradiction detectors |
+`guards.py` pre-retrieval refusals | `system.py` ingest ordering + the public API.
+
+## Abstention (evidence gate)
+A text answer is returned only if (1) its most specific question term appears in the answer or its heading context,
+(2) the idf-weighted share of question terms covered is >= 0.55, (3) price questions ("how much / fee / cost") contain
+an amount, and (4) "do you offer X" questions are backed by a product/service page, not an editorial article.
+Known gap: a lexical gate cannot reject a sentence that shares the key word but not the meaning (e.g. "branch in Texas?"
+is now refused only because the story is on an editorial page).
+
+## Tests
+    python -m unittest discover -s tests      # synthetic 2-snapshot site: temporal, citations, abstention, security, repo hygiene
+
 ## Guardrails
 * `kb/guards.py` refuses, before any retrieval: prompt-injection attempts, requests for private personal data
   (home addresses, SSNs, other people's accounts) and harmful requests. Refusals are `confident=False`.
@@ -44,3 +60,9 @@ extra neighbouring sentences.
 * Refusals carry no digits, so they cannot leak invented numbers; unknown named entities, uncovered rate
   products, dates before the first snapshot and weakly-matching questions are declined rather than guessed.
 * Every answer cites the page and snapshot it came from; the snapshot is chosen by date, never blended.
+
+## Known trade-offs
+* Lexical retrieval, so paraphrases using words absent from the site can miss; synonyms are a small hand list in `query.py`.
+* URL-authority priors and a few intent regexes are tuned to this site's structure (disclosed, not answer text).
+* Expired-promotion text ("offer ended") is not interpreted; the newest snapshot's page is trusted.
+* Removed pages: the newest older snapshot is used, and the answer says it is no longer on the site.

@@ -11,7 +11,7 @@ NUM_WORDS = {
 }
 
 STOP = set("""a an the of to in on for and or is are was were be been do does did can could would should
-will shall may might i me my we our you your us it its this that these those with at by from as about
+will shall may might i i'm i'd i've i'll me my we our you your us it its this that these those with at by from as about
 what whats which who whom how when where why there their they them than then so if any all some such
 have has had having get got give tell show please want like would know need find out into up down
 just also very much many more most other another per each any currently current right now today
@@ -25,8 +25,11 @@ TOKEN_RE = re.compile(r"[a-z0-9]+(?:[./,'][a-z0-9]+)*")
 _SUFFIXES = ("ibility", "ability", "ilities", "ible", "able", "ments", "ment", "ness", "ingly", "ly")
 
 
+KEEP = {"checking"}   # noun (account), not the verb "check"
+
+
 def stem(t: str) -> str:
-    if len(t) <= 3 or t.isdigit() or any(c.isdigit() for c in t):
+    if t in KEEP or len(t) <= 3 or t.isdigit() or any(c.isdigit() for c in t):
         return t
     for suf in _SUFFIXES:
         if t.endswith(suf) and len(t) - len(suf) >= 4:

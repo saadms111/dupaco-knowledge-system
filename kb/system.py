@@ -1,6 +1,8 @@
 """Glue: ingest snapshots, answer questions, report conflicts."""
 from __future__ import annotations
 
+import logging
+
 from .index import SnapIndex
 from .parse import boilerplate_lines, extract_units
 from .guards import check
@@ -12,6 +14,9 @@ except Exception:  # pragma: no cover
     from .contract_fallback import Answer, Conflict, Source  # type: ignore
 
 
+log = logging.getLogger("kb")
+
+
 class KnowledgeBase:
     def __init__(self):
         self.snaps: list[SnapIndex] = []
@@ -20,7 +25,11 @@ class KnowledgeBase:
         self._conflicts = None
 
     def ingest(self, snapshot) -> None:
-        idx = SnapIndex(len(self.snaps), snapshot.snapshot_id, snapshot.taken_on)
+        if not snapshot.taken_on or len(snapshot.taken_on) < 10:
+            raise ValueError(f"snapshot {snapshot.snapshot_id!r} has no ISO taken_on date")
+        # Re-sent snapshot ids replace the old copy; out-of-order arrival is re-sorted by date below.
+        self.snaps[:] = [s for s in self.snaps if s.snapshot_id != snapshot.snapshot_id]
+        idx = SnapIndex(len(self.snaps), snapshot.snapshot_id, snapshot.taken_on[:10])
         drop = boilerplate_lines(snapshot.pages)
         for p in snapshot.pages:
             units, self._uid = extract_units(p.url, p.title, p.markdown, idx.snap_idx, self._uid, drop)
@@ -29,6 +38,9 @@ class KnowledgeBase:
             idx.page_title[p.url] = p.title
         idx.finalize()
         self.snaps.append(idx)
+        self.snaps.sort(key=lambda s: s.taken_on)
+        for i, s in enumerate(self.snaps):
+            s.snap_idx = i
         self.engine.finalize_one(idx)
         self._conflicts = None
 
@@ -39,7 +51,8 @@ class KnowledgeBase:
             if refusal:
                 return Answer(text=refusal, sources=[], confident=False)
             return self.engine.answer(question, as_of)
-        except Exception:   # never crash the caller: an unanswerable question gets an honest "don't know"
+        except Exception:   # never crash the caller, but never hide the bug either: log it and abstain
+            log.exception("answer() failed for %r", question[:120])
             return Answer(text="I couldn't find that on our website. Please contact us.", sources=[], confident=False)
 
     def conflicts(self):

@@ -31,6 +31,7 @@ class Unit:
     eff: str | None = None         # 'effective as of' ISO date for table rows
     pub: str | None = None         # article publication date
     table_id: int = -1
+    raw: str = ""                  # verbatim markdown table line (rows only), used as the citation quote
     links: list = field(default_factory=list)
     toks: list = field(default_factory=list)
     prior: float = 1.0
@@ -177,9 +178,10 @@ def extract_units(url: str, title: str, md: str, snap: int, next_uid: int, df_dr
             emit_paras()
             hdr = [short_header(c) for c in split_row(s)]
             j = i + 2
-            rows = []
+            rows, raws = [], []
             while j < n and lines[j].strip().startswith("|"):
                 rows.append(split_row(lines[j]))
+                raws.append(lines[j].strip())
                 j += 1
             # effective date: scan the next few non-empty lines (before next table / heading)
             eff = None
@@ -206,7 +208,7 @@ def extract_units(url: str, title: str, md: str, snap: int, next_uid: int, df_dr
             if eff is None:
                 eff = None
             ctx = " > ".join([h for _, h in heads[-2:]] + recent[-3:])
-            for r in rows:
+            for r, raw_line in zip(rows, raws):
                 if not any(r):
                     continue
                 r = (r + [""] * len(hdr))[: max(len(hdr), len(r))]
@@ -234,6 +236,7 @@ def extract_units(url: str, title: str, md: str, snap: int, next_uid: int, df_dr
                     disp += f" (rates effective {eff})"
                 u = Unit(uid, url, snap, "row", disp, ctx, label, cells, eff=eff or page_eff, pub=pub, table_id=table_id)
                 u.cells["_labhdr"] = lab_hdr
+                u.raw = raw_line
                 units.append(u)
                 uid += 1
             table_id += 1

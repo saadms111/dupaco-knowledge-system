@@ -19,7 +19,7 @@ from collections import defaultdict
 
 from .index import SnapIndex
 from .parse import Unit, url_path
-from .qa import _toks_all, norm_label, split_sentences
+from .query import _toks_all, norm_label, split_sentences
 from .textutil import tokenize
 
 try:
@@ -57,6 +57,15 @@ def _ctx_sim(a: set, b: set) -> float:
 # ----------------------------------------------------------------------------- 1. table rows
 def row_conflicts(snaps: list[SnapIndex]) -> list[Conflict]:
     obs: dict[tuple, list[dict]] = defaultdict(list)
+    # first pass (linear): model-year start years per table, so labels that roll forward can be ranked
+    year_starts: dict[tuple, list[int]] = defaultdict(list)
+    for idx in snaps:
+        for u in idx.units:
+            m = u.kind == "row" and re.match(r"\d{4}", u.label)
+            if m and int(m.group(0)) not in year_starts[(idx.snap_idx, u.url, u.table_id)]:
+                year_starts[(idx.snap_idx, u.url, u.table_id)].append(int(m.group(0)))
+    for v in year_starts.values():
+        v.sort()
     for idx in snaps:
         for u in idx.units:
             if u.kind != "row":
@@ -73,8 +82,7 @@ def row_conflicts(snaps: list[SnapIndex]) -> list[Conflict]:
             lk = norm_label(u.label)
             my = re.search(r"(\d{4})\s*[-–]\s*(\d{2,4})\s+model year.*?(\d+)\s*-?\s*months?", u.label, re.I)
             if my:
-                tbl = [x for x in idx.units if x.kind == "row" and x.url == u.url and x.table_id == u.table_id]
-                starts = sorted({int(re.match(r"\d{4}", x.label).group(0)) for x in tbl if re.match(r"\d{4}", x.label)})
+                starts = year_starts[(idx.snap_idx, u.url, u.table_id)]
                 rank = starts.index(int(my.group(1))) if int(my.group(1)) in starts else -1
                 lk = f"auto-model-year-rank{rank}-{my.group(3)}mo"
                 hdr = ("APR",) if "APR" in u.cells else hdr
