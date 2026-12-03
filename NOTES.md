@@ -36,3 +36,11 @@ snapshots takes about 20 s; an answer takes about 10 ms. The snapshots themselve
 ## Limits
 Heuristics are tuned on the public eval; text-answer wording is extractive, so free-form answers may carry
 extra neighbouring sentences.
+
+## Guardrails
+* `kb/guards.py` refuses, before any retrieval: prompt-injection attempts, requests for private personal data
+  (home addresses, SSNs, other people's accounts) and harmful requests. Refusals are `confident=False`.
+* `answer()` never raises: any internal error becomes an honest "couldn't find that" (`confident=False`).
+* Refusals carry no digits, so they cannot leak invented numbers; unknown named entities, uncovered rate
+  products, dates before the first snapshot and weakly-matching questions are declined rather than guessed.
+* Every answer cites the page and snapshot it came from; the snapshot is chosen by date, never blended.

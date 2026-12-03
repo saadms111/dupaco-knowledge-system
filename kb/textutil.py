@@ -108,6 +108,12 @@ def iso_from_long(m) -> str | None:
 
 def parse_as_of_from_text(q: str) -> str | None:
     """'as of May 2026' / 'in January 2026' / 'on 5/20/2026' -> an ISO date (end of month when no day)."""
+    m = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", q)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
+        except ValueError:
+            return None
     m = DATE_SLASH.search(q)
     if m:
         return iso_from_slash(m)

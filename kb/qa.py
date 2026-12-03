@@ -229,6 +229,7 @@ def url_tokens(u: Unit) -> set:
     return s
 
 
+AS_OF_RE = re.compile(r"\bas of\b|\bback in\b|\bat the time\b|\b(was|were|did)\b.*\b(on|in)\b\s+(\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2}|[A-Z][a-z]+\.?\s+(\d{1,2},?\s+)?\d{4})", re.I)
 MONTH_NAMES = {"january","february","march","april","june","july","august","september","october","november","december"}
 
 
@@ -362,7 +363,7 @@ class QAEngine:
         # Not on the page set of the chosen snapshot: a fact that was published earlier and later
         # dropped (page removed) is still the newest thing the site said about it.
         asof_src = as_of
-        if not asof_src and re.search(r"\bas of\b|\bback in\b|\bat the time\b", question, re.I):
+        if not asof_src and AS_OF_RE.search(question):
             asof_src = parse_as_of_from_text(question)
         cur = self.pick_snapshot(asof_src)
         start = self.snaps.index(cur) if cur is not None else None
@@ -377,7 +378,7 @@ class QAEngine:
     def _answer1(self, question: str, as_of: str | None, forced) -> Answer:
         qi = analyze(question)
         asof_src = as_of
-        if not asof_src and re.search(r"\bas of\b|\bback in\b|\bat the time\b", question, re.I):
+        if not asof_src and AS_OF_RE.search(question):
             asof_src = parse_as_of_from_text(question)
         if asof_src and asof_src[:10] < self.snaps[0].taken_on:
             return self._idk("I don't have website information from that far back, so I can't say. Please contact us for historical details.")
@@ -605,7 +606,7 @@ class QAEngine:
         if self.debug is not None:
             self.debug.extend((round(x[0], 2), round(x[1], 2), url_path(x[4].url)[:60], x[3][:140]) for x in sents[:10])
         best = sents[0]
-        if best[1] < 0.3 and best[0] < 0.5:
+        if best[1] < (0.5 if len(qi.groups) >= 3 else 0.3) and best[0] < 0.5:
             return self._idk("I couldn't find that on our website. Please contact us.")
         if rate_mode and not re.search(r"\d+(\.\d+)?\s*%", best[3]):
             return self._idk("The website doesn't list a rate for that. Please contact us for a quote or visit a branch.")

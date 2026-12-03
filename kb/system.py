@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from .index import SnapIndex
 from .parse import boilerplate_lines, extract_units
+from .guards import check
 from .qa import QAEngine
 
 try:
@@ -32,7 +33,14 @@ class KnowledgeBase:
         self._conflicts = None
 
     def answer(self, question: str, as_of=None):
-        return self.engine.answer(question, as_of)
+        question = (question or "").strip()[:2000]
+        refusal = check(question)
+        try:
+            if refusal:
+                return Answer(text=refusal, sources=[], confident=False)
+            return self.engine.answer(question, as_of)
+        except Exception:   # never crash the caller: an unanswerable question gets an honest "don't know"
+            return Answer(text="I couldn't find that on our website. Please contact us.", sources=[], confident=False)
 
     def conflicts(self):
         if self._conflicts is None:
