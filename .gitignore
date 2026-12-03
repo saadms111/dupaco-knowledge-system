@@ -1,8 +1,41 @@
+# --- supplied data: never redistribute (event rules) ---
 snapshots/
 snapshots_zip/
-results/
 *.zip
-__pycache__/
-*.pyc
+results/
+per_question.jsonl
+
+# --- secrets and environment files (this project needs none; keep it that way) ---
 .env
+.env.*
+*.env
+.envrc
+env/
+.venv/
+venv/
+*.pem
+*.key
+*.p12
+*.crt
+secrets/
+secrets.*
+credentials*.json
+service-account*.json
+*.secret
+*.local
+.netrc
+
+# --- build / cache / editor ---
+__pycache__/
+*.py[cod]
 *.pkl
+*.log
+.pytest_cache/
+.mypy_cache/
+.DS_Store
+.idea/
+.vscode/
+*.egg-info/
+
+# pip-tools / misc input files
+*.in

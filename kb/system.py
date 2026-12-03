@@ -9,9 +9,9 @@ from .guards import check
 from .qa import QAEngine
 
 try:
-    from contract import Answer, Conflict, Snapshot, Source  # type: ignore
+    from contract import Answer  # type: ignore
 except Exception:  # pragma: no cover
-    from .contract_fallback import Answer, Conflict, Source  # type: ignore
+    from .contract_fallback import Answer  # type: ignore
 
 
 log = logging.getLogger("kb")
@@ -30,12 +30,13 @@ class KnowledgeBase:
         # Re-sent snapshot ids replace the old copy; out-of-order arrival is re-sorted by date below.
         self.snaps[:] = [s for s in self.snaps if s.snapshot_id != snapshot.snapshot_id]
         idx = SnapIndex(len(self.snaps), snapshot.snapshot_id, snapshot.taken_on[:10])
-        drop = boilerplate_lines(snapshot.pages)
-        for p in snapshot.pages:
-            units, self._uid = extract_units(p.url, p.title, p.markdown, idx.snap_idx, self._uid, drop)
+        pages = [(str(p.url), str(p.title or ""), str(p.markdown or "")) for p in snapshot.pages if getattr(p, "url", None)]
+        drop = boilerplate_lines(pages)
+        for url, title, md in pages:
+            units, self._uid = extract_units(url, title, md, idx.snap_idx, self._uid, drop)
             idx.add_units(units)
-            idx.page_text[p.url] = p.markdown
-            idx.page_title[p.url] = p.title
+            idx.page_text[url] = md
+            idx.page_title[url] = title
         idx.finalize()
         self.snaps.append(idx)
         self.snaps.sort(key=lambda s: s.taken_on)

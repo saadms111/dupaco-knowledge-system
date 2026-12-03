@@ -1,23 +1,16 @@
 """Question analysis (term groups, constraints, intents) and the text helpers shared by all answer paths."""
 from __future__ import annotations
 
+import math
 import re
 
-from .cite import MAX_QUOTE
-from .index import SnapIndex
 from .parse import Unit, url_path
-from .textutil import (DATE_LONG, STOP, money_values, parse_as_of_from_text, stem, tokenize)
+from .textutil import DATE_LONG, money_values, tokenize
 
-try:  # contract types live in the harness; fall back to local copies so the module is importable anywhere
-    from contract import Answer, Source  # type: ignore
-except Exception:  # pragma: no cover
-    from .contract_fallback import Answer, Source  # type: ignore
-import math
-from collections import defaultdict
 
 # ----------------------------------------------------------------------------- query analysis
 SYN = {
-    "cd": ["certificate"], "certificate": ["certificate"], "mortgage": ["home", "purchase", "conventional", "fixed"],
+    "cd": ["certificate"], "certificate": ["certificate"], "mortgage": ["home", "conventional"],
     "recognition": ["recogniz", "award", "ranked", "named"], "recognize": ["recognition", "award"], "recognized": ["recognition", "award"],
     "forbes": ["forbes"], "eligible": ["eligibility", "charter", "residents", "counties", "serves"],
     "interest": ["rate", "dividend", "apy", "apr"], "rate": ["apr", "apy", "dividend", "yield"],
@@ -26,6 +19,7 @@ SYN = {
     "branch": ["location", "office"], "location": ["branch"], "office": ["branch"],
     "address": ["locate", "location"], "hour": ["open"], "open": ["hour"],
     "wallet": ["pay"], "refi": ["refinance"], "heloc": ["home", "equity", "line"],
+    "promotion": ["promo", "special", "introductory", "bonus", "offer"], "promo": ["promotion", "special", "introductory", "bonus"],
     "fee": ["charge", "cost"], "cost": ["fee", "charge"], "charge": ["fee"],
     "join": ["become", "member", "membership"], "eligible": ["eligibility", "who", "member"],
     "eligibility": ["eligible"], "ira": ["retirement"], "student": ["education", "college"], "university": ["college", "school", "student"],
@@ -212,6 +206,10 @@ MONTH_RE = re.compile(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]
 QUALIFIER = {"bright", "holiday", "health", "hsa", "high", "yield", "money", "market", "launchpad", "name", "business",
              "youth", "kid", "minor", "ira", "roth", "traditional", "certificate", "jumbo", "club", "investor", "choice"}
 URL_STOP = {"www", "dupaco", "com", "personal", "business", "https", "http", "html"}
+
+
+def url_tokens_of(url: str) -> set:
+    return {t for t in tokenize(url_path(url).replace("/", " ").replace("-", " ")) if t not in URL_STOP}
 
 
 def url_tokens(u: Unit) -> set:

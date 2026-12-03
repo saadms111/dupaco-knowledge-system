@@ -62,7 +62,7 @@ class SnapIndex:
                 if "home loan" in low or re.match(r"^(purchase|refinance):", u.label.lower()):
                     body = body + ["mortgage"]
                 if "certificate" in low or re.search(r"\b\d+ months?\b", u.label.lower()) and "ira" not in low and "auto" not in low:
-                    body = body + ["cd"]
+                    body = body + ["cd", "certificate"]    # older snapshots label these rows only by term
             u.toks = body
             allt = body + ctx_toks + tokenize(url_path(u.url).replace("/", " ").replace("-", " "))
             tf = Counter(allt)

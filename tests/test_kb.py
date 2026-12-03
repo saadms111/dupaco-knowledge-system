@@ -80,6 +80,25 @@ class Temporal(unittest.TestCase):
         self.assertEqual(cs[0].resolution, "3.50%")
         self.assertEqual(set(cs[0].values), {"2.95%", "3.50%"})
 
+    def test_conflict_values_include_every_rate_column_and_resolution_names_both(self):
+        kb = KnowledgeBase()
+        t = "# Mortgage Rates\n\n| Loan | Rate | APR |\n|---|---|---|\n| 30-Year Fixed | %s | %s |\n"
+        kb.ingest(Snap("a", "2026-01-05", [("https://cu.test/rates", "R", t % ("6.000%", "6.037%")), ("https://cu.test/guide", "G", t % ("6.000%", "6.037%"))]))
+        kb.ingest(Snap("b", "2026-03-01", [("https://cu.test/rates", "R", t % ("7.250%", "7.290%")), ("https://cu.test/guide", "G", t % ("6.000%", "6.037%"))]))
+        c = [c for c in kb.conflicts() if "30-Year" in c.topic][0]
+        for v in ("6.037%", "7.25%", "7.29%"):
+            self.assertIn(v, c.values)
+        self.assertTrue(c.resolution.startswith("7.25%"))        # the official rates page wins over the stale guide
+
+    def test_ordinal_count_conflict_newest_wins(self):
+        kb = KnowledgeBase()
+        def page(n, d):
+            return (f"https://cu.test/newsroom/n{n}", "N", f"# News {n}\n\nMarch {d}, 2025\n\nIt was the {n} time Forbes recognized the credit union.\n")
+        kb.ingest(Snap("a", "2026-01-05", [page("third", 3), page("fourth", 9), page("fifth", 20)]))
+        c = [c for c in kb.conflicts() if "Forbes" in c.topic]
+        self.assertTrue(c)
+        self.assertTrue(c[0].resolution.startswith("fifth"))
+
     def test_unchanged_row_is_not_a_conflict(self):
         self.assertFalse([c for c in self.kb.conflicts() if "12 Month" in c.topic])
 
@@ -91,6 +110,63 @@ class Temporal(unittest.TestCase):
         self.assertEqual([s.snapshot_id for s in kb.snaps], ["s1", "s2"])
         self.assertIn("3.50%", kb.answer("6 month certificate APY?").text)
         self.assertIn("2.95%", kb.answer("6 month certificate APY?", as_of="2026-02-01").text)
+
+
+class Robustness(unittest.TestCase):
+    def test_malformed_pages_do_not_break_ingest_or_answer(self):
+        kb = KnowledgeBase()
+        kb.ingest(Snap("z", "2026-01-01", []))
+        kb.snaps.clear()
+        s = Snap("z", "2026-01-01", [])
+        s.pages = [Page("u1", None, None, "x"), Page("u2", "t", "\x00\u202e | a | b |\n|--|--|\n| 1 | 2%\n", "x"), Page("u3", "t", "|" * 5000, "x")]
+        kb.ingest(s)
+        self.assertFalse(kb.answer("anything at all?").confident)
+
+    def test_missing_snapshot_date_is_rejected(self):
+        with self.assertRaises(ValueError):
+            KnowledgeBase().ingest(Snap("bad", "", []))
+
+    def test_year_before_first_snapshot_abstains(self):
+        a = site().answer("What was the 6 month certificate APY in 2019?")
+        self.assertFalse(a.confident)
+        self.assertFalse(re.search(r"\d", a.text))
+
+    def test_product_class_is_not_substituted(self):
+        a = site().answer("What is the jumbo mortgage rate?")
+        self.assertFalse(a.confident)
+
+    def test_older_rows_without_the_word_certificate_still_match(self):
+        kb = KnowledgeBase()
+        kb.ingest(Snap("a", "2026-01-05", [(CERT, "R", "# Rates\n\n## Select an option\n\n| Term | APY |\n|---|---|\n| 12 Month | 2.90% |\n")]))
+        kb.ingest(Snap("b", "2026-03-01", [(CERT, "R", "# Rates\n\n## Certificates\n\n| Term | APY |\n|---|---|\n| 12 Month | 3.40% |\n")]))
+        self.assertIn("2.90%", kb.answer("What is the 12 month certificate APY?", as_of="2026-02-01").text)
+
+
+class Offers(unittest.TestCase):
+    ENDED = "![x](a.png)\n\n# Sorry ... this offer has ended.\n\nCall us.\n"
+
+    def kb(self):
+        kb = KnowledgeBase()
+        kb.ingest(Snap("s1", "2026-01-05", [("https://cu.test/summerbonus-lp", "Bonus", "# Summer bonus\n\nEarn a $100 bonus when you open checking and set up direct deposit today.\n"),
+                                           (CERT, "Rates", "# Certificates\n\n| Term | APY |\n|---|---|\n| 6 Month | 2.95% |\n")]))
+        kb.ingest(Snap("s2", "2026-03-01", [("https://cu.test/summerbonus-lp", "Bonus", self.ENDED),
+                                           (CERT, "Rates", "# Certificates\n\n| Term | APY |\n|---|---|\n| 6 Month | 2.95% |\n")]))
+        return kb
+
+    def test_ended_offer_page_is_reported_as_ended_without_old_figures(self):
+        a = self.kb().answer("Is the summer bonus offer still available?")
+        self.assertTrue(a.confident)
+        self.assertIn("has ended", a.text)
+        self.assertNotIn("$100", a.text)
+        self.assertEqual(a.sources[1].snapshot_id, "s1")      # the evidence that it used to exist
+
+    def test_ordinary_questions_are_not_hijacked(self):
+        self.assertNotIn("has ended", self.kb().answer("What is the 6 month certificate APY?").text)
+
+    def test_past_through_date_flags_expiry(self):
+        kb = KnowledgeBase()
+        kb.ingest(Snap("s1", "2026-06-01", [("https://cu.test/p", "Promo", "# Auto promo\n\nGet a discounted auto loan rate on new cars through May 31, 2026 at any branch.\n")]))
+        self.assertIn("has ended", kb.answer("Tell me about the discounted auto loan promo").text)
 
 
 class Citations(unittest.TestCase):
@@ -157,11 +233,11 @@ class Repo(unittest.TestCase):
 
     def test_no_snapshots_secrets_or_data_tracked(self):
         for f in self.tracked():
-            self.assertFalse(re.search(r"(^|/)(snapshots|snapshots_zip|results)/|\.env$|\.zip$|\.pkl$|manifest\.json$", f), f)
+            self.assertFalse(re.search(r"(^|/)(snapshots|snapshots_zip|results)/|(^|/)\.env|\.env$|\.zip$|\.pkl$|\.pem$|\.key$|manifest\.json$|credentials.*\.json$", f), f)
 
     def test_gitignore_covers_sensitive_paths(self):
         text = (ROOT / ".gitignore").read_text()
-        for pat in ("snapshots/", ".env", "*.zip"):
+        for pat in ("snapshots/", ".env", ".env.*", "*.env", "*.zip", "*.pem", "*.key", "secrets/", ".venv/"):
             self.assertIn(pat, text)
 
     def test_no_network_secrets_or_unsafe_calls_in_source(self):

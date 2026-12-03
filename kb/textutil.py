@@ -11,7 +11,7 @@ NUM_WORDS = {
 }
 
 STOP = set("""a an the of to in on for and or is are was were be been do does did can could would should
-will shall may might i i'm i'd i've i'll me my we our you your us it its this that these those with at by from as about
+will shall may might back i i'm i'd i've i'll me my we our you your us it its this that these those with at by from as about
 what whats which who whom how when where why there their they them than then so if any all some such
 have has had having get got give tell show please want like would know need find out into up down
 just also very much many more most other another per each any currently current right now today

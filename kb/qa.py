@@ -16,13 +16,14 @@ from collections import defaultdict
 from .index import SnapIndex
 from .parse import Unit, url_path
 from .cite import MAX_QUOTE, literal_span
-from .textutil import (DATE_LONG, STOP, money_values, parse_as_of_from_text, stem, tokenize)
+from .textutil import DATE_LONG, STOP, parse_as_of_from_text, stem, tokenize
 
 try:  # contract types live in the harness; fall back to local copies so the module is importable anywhere
     from contract import Answer, Source  # type: ignore
 except Exception:  # pragma: no cover
     from .contract_fallback import Answer, Source  # type: ignore
 
+from .query import url_tokens_of
 from .query import (
     GENERIC, LIGHT, MONTH_RE, QInfo, QUALIFIER, STRUCT, _toks_all, analyze, jaccard, masked, norm_label, num_of, row_model_range, row_range, row_terms, split_sentences, url_tokens,
 )
@@ -158,6 +159,12 @@ class QAEngine(IntentMixin):
     # -- main entry
     def answer(self, question: str, as_of: str | None = None) -> Answer:
         a = self._answer1(question, as_of, None)
+        if not as_of and self.snaps:
+            live = any(src.url.rstrip("/").endswith("-lp") and not self._gone_or_ended(src.url) for src in a.sources)
+            if not live:
+                ended = self._ended_offer_answer(analyze(question))
+                if ended:
+                    return ended
         if a.confident or not self.snaps:
             return a
         # Not on the page set of the chosen snapshot: a fact that was published earlier and later
@@ -171,12 +178,68 @@ class QAEngine(IntentMixin):
             return a
         for k in range(start - 1, -1, -1):
             b = self._answer1(question, None, self.snaps[k])
-            if b.confident and b.sources and not any(src.url in self.snaps[-1].page_text for src in b.sources):
-                # only when the page no longer exists; otherwise the newer page is silent on purpose
-                gone = f"(Last published on our website as of {self.snaps[k].taken_on}; this page is no longer on the site, so it may be out of date.)"
+            if b.confident and b.sources and all(self._gone_or_ended(src.url) for src in b.sources):
+                gone = (f"(This offer has ended: the page was last live on our website as of {self.snaps[k].taken_on} and is no longer available.)"
+                        if all(src.url in self.snaps[-1].page_text for src in b.sources) else
+                        f"(Last published on our website as of {self.snaps[k].taken_on}; this page is no longer on the site, so it may be out of date.)")
                 return Answer(text=f"{b.text} {gone}", sources=b.sources, confident=True,
-                              conflict_note=b.conflict_note or "Source page removed from the website after this snapshot.")
+                              conflict_note=b.conflict_note or "Source page was removed or replaced by an 'offer has ended' notice.")
         return a
+
+    STATE_RE = re.compile(r"\b(still|anymore|ended|expired|available|current(ly)?|valid|running)\b", re.I)
+    PROMO_RE = re.compile(r"\b(promo|promotion|promotional|bonus|special|deal|campaign|limited[- ]time|cash back|sign[- ]?up|offers|(the|this|that|an?|new|special|current|latest|any|\$\d+( \w+)?) offer)\b", re.I)
+    ENDED_RE = re.compile(r"this offer has (ended|expired)|offer (has )?expired|no longer available", re.I)
+
+    def _gone_or_ended(self, url: str) -> bool:
+        """True when the newest snapshot no longer has the page, or the page is now just an 'offer ended' notice."""
+        md = self.snaps[-1].page_text.get(url)
+        return md is None or bool(self.ENDED_RE.search(md[:1500]))
+
+    def _ended_offers(self):
+        """{url: (older snapshot, tokens)} for pages that used to describe an offer and are now an 'offer ended' notice."""
+        if getattr(self, "_ended_cache", None) is None or self._ended_n != len(self.snaps):
+            out = {}
+            last = self.snaps[-1]
+            for url, md in last.page_text.items():
+                if not self.ENDED_RE.search(md[:1500]):
+                    continue
+                for old in reversed(self.snaps[:-1]):
+                    om = old.page_text.get(url)
+                    if om and not self.ENDED_RE.search(om[:1500]):
+                        out[url] = (old, set(tokenize(old.page_title.get(url, "") + " " + om[:3000])) | url_tokens_of(url), om)
+                        break
+            self._ended_cache, self._ended_n = out, len(self.snaps)
+        return self._ended_cache
+
+    def _ended_offer_answer(self, qi: QInfo) -> Answer | None:
+        """The question names an offer page that has since become an 'offer has ended' notice. Matching is by
+        URL slug only ("makethemost-lp" <- "make the most"), which is specific; topical matching was too loose
+        ("money market" would hijack ordinary rate questions)."""
+        words = re.findall(r"[a-z0-9]+", qi.lower)
+        windows = {"".join(words[i:i + n]) for n in range(2, 7) for i in range(len(words) - n + 1)}
+        hits = []
+        for url, (old, _toks, om) in self._ended_offers().items():
+            slug = re.sub(r"[^a-z0-9]", "", url_path(url).rsplit("/", 1)[-1].removesuffix("-lp"))
+            if any(len(w) >= 8 and w in slug and len(w) >= 0.7 * len(slug) for w in windows):
+                hits.append((url, old, om))
+        if len(hits) != 1:
+            return None
+        url, old, om = hits[0]
+        head = next((ln for ln in re.sub(r"[#*>\[\]()]", " ", om).split("\n") if len(ln.strip()) > 40), "")
+        # no old figures in the text: a stale number must never be repeated as if it were current
+        text = f"That offer has ended. Our website now says \"this offer has ended\" for it (previously live as of {old.taken_on})."
+        now_md = self.snaps[-1].page_text[url]
+        return Answer(text=text, confident=True, conflict_note="The offer page was replaced by an 'offer has ended' notice.",
+                      sources=[Source(url=url, snapshot_id=self.snaps[-1].snapshot_id, quote=literal_span(now_md, "this offer has ended")),
+                               Source(url=url, snapshot_id=old.snapshot_id, quote=literal_span(om, head))])
+
+    def _expiry_note(self, text: str, idx: SnapIndex) -> str:
+        """A sentence that says an offer runs 'through/until <date>' with a date already past is expired."""
+        for m in re.finditer(r"\b(?:through|until|ends?|expires?|by)\s+(" + DATE_LONG.pattern + r")", text, re.I):
+            iso = parse_as_of_from_text(m.group(1))
+            if iso and iso < idx.taken_on:
+                return " (That date has already passed, so this offer has ended.)"
+        return ""
 
     def _answer1(self, question: str, as_of: str | None, forced) -> Answer:
         qi = analyze(question)
@@ -184,6 +247,9 @@ class QAEngine(IntentMixin):
         if not asof_src and AS_OF_RE.search(question):
             asof_src = parse_as_of_from_text(question)
         if asof_src and asof_src[:10] < self.snaps[0].taken_on:
+            return self._idk("I don't have website information from that far back, so I can't say. Please contact us for historical details.")
+        year_in_past = re.search(r"\b(?:in|during|back in|since|from)\s+(?:\w+\s+)?(20\d\d|19\d\d)\b", question, re.I)
+        if year_in_past and not asof_src and int(year_in_past.group(1)) < int(self.snaps[0].taken_on[:4]):
             return self._idk("I don't have website information from that far back, so I can't say. Please contact us for historical details.")
         idx = forced or self.pick_snapshot(asof_src)
         if idx is None:
@@ -271,6 +337,9 @@ class QAEngine(IntentMixin):
             best = max(best, self._cov(qi, idx, _toks_all(u) | url_tokens(u)) * min(1.1, u.prior))
         return best
 
+    SOFT = {"standard", "current", "latest", "base", "regular", "typical", "basic", "normal", "default", "general", "today"}
+    PRODUCT_CLASS = {"mortgage", "heloc", "boat", "motorcycle", "visa"}     # classes whose rows can never stand in for another product
+
     def _uncovered_topic(self, qi, idx, best):
         """A rare topic word that *no candidate rate row* contains (e.g. 'construction', 'ARM') means the
         site has no such rate; answering with the nearest other loan would be wrong."""
@@ -278,10 +347,13 @@ class QAEngine(IntentMixin):
         for sc, c, u in best["scored"][:25]:
             if u.prior >= 0.9:
                 alltoks |= _toks_all(u)
+        top_toks = _toks_all(best["top"])
         for g in qi.groups:
             t = g[0]
-            if t in LIGHT or t in GENERIC or t in STRUCT or t.replace(".", "").isdigit() or len(t) < 3:
+            if t in LIGHT or t in GENERIC or t in STRUCT or t in self.SOFT or t.replace(".", "").isdigit() or len(t) < 3:
                 continue
+            if t not in top_toks and t in self.PRODUCT_CLASS:      # "mortgage" must not be answered with a certificate row
+                return t
             if any(a in alltoks for a in g):
                 continue
             if idx.idf.get(t, 99) >= 2.8 or t not in self.vocab_all:
@@ -410,6 +482,7 @@ class QAEngine(IntentMixin):
         top = cand[:40] if num_noun is not None else cand[:24]
         if not top:
             return self._idk("I couldn't find that on our website. Please contact us.")
+        promo = bool(self.PROMO_RE.search(qi.lower))
         wants_date = bool(re.search(r"\bwhen\b|\bdate\b|\bdeadline\b|\bstill\b|\bopen\b|\bclos(?:e|es|ed|ing)\b", qi.lower))
         sents = []
         ctxc = {u.uid: self._cov(qi, idx, set(tokenize(u.ctx))) if u.ctx else 0.0 for _, _, u in top}
@@ -429,7 +502,9 @@ class QAEngine(IntentMixin):
                     score -= 0.25
                 if re.match(r"^(in \d{4}\b|he |she |his |her |hearn |after )", st.lower()) and not (qi.words & {"he", "she", "ceo", "president", "who", "his", "her"}):
                     score -= 0.3
-                score *= u.prior ** 0.7
+                if qi.amounts and any(re.search(r"\$\s?%d\b" % a, st.replace(",", "")) for a in qi.amounts if a == int(a)):
+                    score += 0.5           # the question names this exact dollar amount
+                score *= (1.0 if promo and u.url.rstrip("/").endswith("-lp") else u.prior) ** 0.7
                 sents.append((score, scov, k, st, u, parts))
         sents.sort(key=lambda x: -x[0])
         if self.debug is not None:
@@ -511,10 +586,11 @@ class QAEngine(IntentMixin):
         if asks_price and not re.search(r"\$\s?\d|\d\s?%", text):
             return self._idk("I couldn't find an amount for that on our website, so I don't want to guess. Please contact us.")
         asks_offer = re.match(r"\s*(do|does|can|could)\b.*\b(offer|have|support|provide|accept)\b|\s*(is|are) there\b", qi.lower)
-        if asks_offer and u.prior < 0.9:
+        if asks_offer and not promo and u.prior < 0.9:
             return self._idk("I couldn't confirm that from our product pages, so I don't want to guess. Please contact us.")
         if not self._supported(qi, idx, set(tokenize(text)) | set(tokenize(u.ctx))):
             return self._idk("I couldn't find that on our website, so I don't want to guess. Please contact us.")
+        text += self._expiry_note(text, idx)
         return Answer(text=text, sources=srcs, confident=True, conflict_note=note)
 
     COMPANIONS = [

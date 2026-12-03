@@ -61,8 +61,27 @@ is now refused only because the story is on an editorial page).
   products, dates before the first snapshot and weakly-matching questions are declined rather than guessed.
 * Every answer cites the page and snapshot it came from; the snapshot is chosen by date, never blended.
 
+## Expired offers
+Landing pages that later become an "this offer has ended" notice are detected by comparing the newest snapshot with older
+ones. A question that names such an offer (matched by URL slug: "make the most" -> `makethemost-lp`) is answered "that offer
+has ended", never with the old figures. A sentence saying an offer runs "through <date>" with a date before the snapshot is
+flagged as ended. Topical matching was tried and dropped: it hijacked ordinary rate questions.
+
+## Conflicts: what is detected and how it was checked
+Detectors: same row, different value across pages/snapshots (all rate columns kept: rate and APR); changed figures in prose;
+repeated press-release facts ("22 vs 24 branch office locations"); ordinal counts ("fourth" vs "fifth time"); branch-hour
+schedules; changed link targets. Output is ordered by confidence (a stale copy next to the official value first).
+Self-check: the public eval's stale-trap items name a right and a stale value. 5 of the 9 are detectable at all and all 5 are
+recovered with the right winner; the other 4 name strings (old `info.dupaco.com` links, an "up to 0.35%" claim) that are not in
+any snapshot, so no detector can find them.
+
+## Secrets and repo hygiene
+No API keys, `.env` or config files are needed: the system is stdlib-only and offline. `.gitignore` still excludes `.env`,
+`.env.*`, `*.env`, key/cert files, `secrets*`, virtualenvs, caches and the supplied data (`snapshots/`, zips, `results/`);
+`tests/test_kb.py::Repo` fails if any such file is ever tracked.
+
 ## Known trade-offs
 * Lexical retrieval, so paraphrases using words absent from the site can miss; synonyms are a small hand list in `query.py`.
 * URL-authority priors and a few intent regexes are tuned to this site's structure (disclosed, not answer text).
-* Expired-promotion text ("offer ended") is not interpreted; the newest snapshot's page is trusted.
+* Offers are matched to their ended pages by URL slug only; an ended offer asked about in unrelated words is not recognised.
 * Removed pages: the newest older snapshot is used, and the answer says it is no longer on the site.

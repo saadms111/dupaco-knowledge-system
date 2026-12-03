@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
-from .textutil import DATE_LONG, DATE_SLASH, iso_from_long, iso_from_slash, tokenize
+from .textutil import DATE_LONG, DATE_SLASH, iso_from_long, iso_from_slash
 
 IMG_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
@@ -274,9 +274,9 @@ def extract_units(url: str, title: str, md: str, snap: int, next_uid: int, df_dr
 def boilerplate_lines(pages, min_pages: int = 90) -> set[str]:
     """Lines repeated on a large share of pages in one snapshot (nav, footer, cookie banners)."""
     c: Counter = Counter()
-    for p in pages:
+    for _url, _title, md in pages:
         seen = set()
-        for ln in p.markdown.split("\n"):
+        for ln in md.split("\n"):
             cl = clean_inline(ln.strip())
             if 12 <= len(cl) <= 400 and cl not in seen:
                 seen.add(cl)

@@ -4,16 +4,15 @@ from __future__ import annotations
 import re
 
 from .cite import MAX_QUOTE
-from .index import SnapIndex
-from .parse import Unit, url_path
-from .textutil import (DATE_LONG, STOP, money_values, parse_as_of_from_text, stem, tokenize)
+from .parse import url_path
+from .textutil import STOP, tokenize
 
 try:  # contract types live in the harness; fall back to local copies so the module is importable anywhere
     from contract import Answer, Source  # type: ignore
 except Exception:  # pragma: no cover
     from .contract_fallback import Answer, Source  # type: ignore
 
-from .query import LIGHT, QInfo, _toks_all, jaccard, masked, split_sentences, url_tokens
+from .query import LIGHT, _toks_all, url_tokens
 
 
 class IntentMixin:

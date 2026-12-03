@@ -17,9 +17,10 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 
+from .cite import literal_span
 from .index import SnapIndex
 from .parse import Unit, url_path
-from .query import _toks_all, norm_label, split_sentences
+from .query import norm_label, split_sentences
 from .textutil import tokenize
 
 try:
@@ -122,7 +123,13 @@ def row_conflicts(snaps: list[SnapIndex]) -> list[Conflict]:
             ctx_last = [h.strip() for h in u.ctx.split(">")][-1] if u.ctx else ""
             topic = f"{label} ({ctx_last}) {_hyphen_variants(label)}".strip()
             ordered = sorted(distinct.items(), key=lambda kv: kv[1]["snap"])
-            values = [_fmt(v) for v, _ in ordered]
+            values = []                      # every rate-like number seen for this row (rate and APR), oldest first
+            for _, x in ordered:
+                for c in RATE_COLS:
+                    if c in x["vals"] and _fmt(x["vals"][c]) not in values:
+                        values.append(_fmt(x["vals"][c]))
+            extra = [f"{c} {_fmt(win['vals'][c])}" for c in RATE_COLS if c != col and c in win["vals"]]
+            resolution = _fmt(win["vals"][col]) + (f" ({', '.join(extra)})" if extra else "")
             sources = []
             seen_urls = set()
             for v, x in ordered:
@@ -140,11 +147,11 @@ def row_conflicts(snaps: list[SnapIndex]) -> list[Conflict]:
                 first = ordered[0][1]
                 reason = (f"Changed over time: {_fmt(ordered[0][0])} as of {first['date']} -> {_fmt(win['vals'][col])} as of {win['date']}. "
                           f"The newest snapshot (page {url_path(win['u'].url)}, effective {win['u'].eff or 'n/a'}) is current.")
-            key = (norm_label(label), tuple(values))
+            key = (norm_label(label), tuple(sorted(values)))
             if key in seen_keys:
                 continue
             seen_keys.add(key)
-            out.append(Conflict(topic=topic, values=values, sources=sources[:6], resolution=_fmt(win["vals"][col]), reason=reason))
+            out.append(Conflict(topic=topic, values=values, sources=sources[:6], resolution=resolution, reason=reason))
     return out
 
 
@@ -193,65 +200,93 @@ def text_change_conflicts(snaps: list[SnapIndex]) -> list[Conflict]:
     return out[:30]
 
 
-# ----------------------------------------------------------------------------- 2. boilerplate numbers
+# ----------------------------------------------------------------------------- 2. repeated facts in dated pages
+NUM_WORD = re.compile(r"(\d[\d,]*(?:\.\d+)?)(?:\s+([A-Za-z%]+))?")
+ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
+ORD_RE = re.compile(r"\b(" + "|".join(ORDINALS) + r")\s+(time|year in a row|consecutive year)\b", re.I)
+
+
 def _template(st: str) -> tuple[str, tuple]:
-    nums = tuple(re.findall(r"\d[\d,]*(?:\.\d+)?", st))
+    """Sentence with numbers masked, plus each number with the word after it ("24 branch")."""
+    nums = tuple(f"{m.group(1)} {m.group(2)}".strip() if m.group(2) else m.group(1) for m in NUM_WORD.finditer(st))
     words = [w for w in re.findall(r"[a-z]+|\d[\d,]*(?:\.\d+)?", st.lower()) if w not in FILLER]
-    tpl = " ".join("#" if w[0].isdigit() else w for w in words)
-    return tpl, nums
+    return " ".join("#" if w[0].isdigit() else w for w in words), nums
 
 
-ORD = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7}
+def _dated_sentences(idx: SnapIndex):
+    for u in idx.units:
+        if u.kind == "text" and u.pub:
+            for st in split_sentences(u.text):
+                if 30 <= len(st) <= 220:
+                    yield u, st
 
 
 def fact_conflicts(snaps: list[SnapIndex]) -> list[Conflict]:
+    """Boilerplate such as "... over 600 employees and 24 branch office locations" repeated across dated
+    press releases with different figures. Newest publication date wins."""
     idx = snaps[-1]
     groups: dict[str, list[tuple]] = defaultdict(list)
-    for u in idx.units:
-        if u.kind != "text" or not u.pub:
-            continue
-        for st in split_sentences(u.text):
-            if len(st) > 220 or len(st) < 30:
-                continue
-            tpl, nums = _template(st)
-            has_ord = [w for w in tpl.split() if w in ORD]
-            if not nums and not has_ord:
-                continue
-            if has_ord and "forbes" not in tpl:
-                continue
-            if has_ord:
-                key = re.sub(r"\b(" + "|".join(ORD) + r")\b", "ORD", tpl)
-                groups[key].append((u, st, tuple(has_ord)))
-            else:
-                groups[tpl].append((u, st, nums))
+    for u, st in _dated_sentences(idx):
+        tpl, nums = _template(st)
+        if nums and re.search(r"branch|employee|member|asset|location", tpl):
+            groups[tpl].append((u, st, nums))
     out = []
-    for key, mem in groups.items():
-        if len(mem) < 3:
+    for tpl, mem in groups.items():
+        if len(mem) < 3 or len({m[2] for m in mem}) < 2 or len({m[0].url for m in mem}) < 3:
             continue
-        sigs = {m[2] for m in mem}
-        if len(sigs) < 2:
+        mem.sort(key=lambda m: m[0].pub)
+        newest = mem[-1]
+        width = len(newest[2])
+        vals, win = [], []
+        for pos in range(width):                       # only the positions whose figure actually differs
+            seen = [m[2][pos] for m in mem if len(m[2]) == width]
+            if len(set(seen)) > 1:
+                for v in dict.fromkeys(seen):
+                    if v not in vals:
+                        vals.append(v)
+                win.append(newest[2][pos])
+        if not vals:
             continue
-        # keep structural facts about the credit union itself
-        if not re.search(r"branch|employee|member|asset|forbes|location", key):
-            continue
-        urls = {m[0].url for m in mem}
-        if len(urls) < 3:
-            continue
-        mem_sorted = sorted(mem, key=lambda m: m[0].pub)
-        newest = mem_sorted[-1]
-        vals = []
-        for m in mem_sorted:
-            v = " ".join(m[2]) if m[2] else ""
-            if v and v not in vals:
-                vals.append(v)
-        # show each distinct value together with its sentence so text tokens can be matched too
-        topic = re.sub(r"\s+", " ", newest[1])[:110]
-        srcs = [Source(url=m[0].url, snapshot_id=idx.snapshot_id, quote=m[1][:160]) for m in mem_sorted[-1:] + mem_sorted[:2]]
         out.append(Conflict(
-            topic=topic, values=vals, sources=srcs, resolution=" ".join(newest[2]),
-            reason=f"Press releases/blogs repeat this boilerplate with different figures; the newest dated one ({newest[0].pub}, {url_path(newest[0].url)}) is current, older ones are stale."))
+            topic=re.sub(r"\s+", " ", newest[1])[:110], values=vals,
+            sources=[Source(url=m[0].url, snapshot_id=idx.snapshot_id, quote=_quote_of(idx, m[0], m[1])) for m in (newest, mem[0])],
+            resolution=" ".join(win),
+            reason=f"Press releases repeat this sentence with different figures; the newest dated one ({newest[0].pub}, {url_path(newest[0].url)}) is current, older ones are stale."))
     out.sort(key=lambda c: -len(c.values))
     return out[:25]
+
+
+def ordinal_conflicts(snaps: list[SnapIndex]) -> list[Conflict]:
+    """"...the fourth time Forbes recognized Dupaco" vs "...the fifth time": counts of an ongoing event
+    stated differently by pages of different dates. Grouped by the named entity; newest publication wins."""
+    idx = snaps[-1]
+    by_entity: dict[str, list[tuple]] = defaultdict(list)
+    for u, st in _dated_sentences(idx):
+        m = ORD_RE.search(st)
+        ent = re.search(r"(?<![.!?]\s)(?<!^)\b([A-Z][a-z]{3,})\b", st[m.end():]) if m else None
+        if m and ent:
+            by_entity[(ent.group(1), "time" if m.group(2).lower() == "time" else "streak")].append((u, st, m.group(0).lower()))
+    out = []
+    for (ent, _kind), mem in by_entity.items():
+        if len({m[2] for m in mem}) < 2 or len(mem) < 3:   # a lone quote is not a recurring boilerplate fact
+            continue
+        mem.sort(key=lambda m: m[0].pub)
+        newest = mem[-1]
+        vals = list(dict.fromkeys(m[2] for m in mem))
+        for m in mem:                                   # years named in those sentences help topic matching
+            for y in re.findall(r"\b20\d\d\b", m[1]):
+                if y not in vals:
+                    vals.append(y)
+        out.append(Conflict(
+            topic=f"How many times {ent} has recognized Dupaco: " + re.sub(r"\s+", " ", newest[1])[:90], values=vals,
+            sources=[Source(url=m[0].url, snapshot_id=idx.snapshot_id, quote=_quote_of(idx, m[0], m[1])) for m in (newest, mem[0])],
+            resolution=newest[2].split()[0] + " time" if newest[2].endswith("time") else newest[2],
+            reason=f"Pages state this count differently; the newest dated page ({newest[0].pub}, {url_path(newest[0].url)}) is current."))
+    return out
+
+
+def _quote_of(idx: SnapIndex, u: Unit, sentence: str) -> str:
+    return literal_span(idx.page_text.get(u.url, ""), sentence) or sentence[:160]
 
 
 # ----------------------------------------------------------------------------- 3. hours
@@ -303,13 +338,23 @@ def link_conflicts(snaps: list[SnapIndex]) -> list[Conflict]:
     return out[:20]
 
 
+def _confidence_tier(c: Conflict) -> int:
+    """0 = the site contradicts itself right now (stale copy next to the official value); 1 = repeated facts that
+    disagree; 2 = a value that was simply updated over time; 3 = structural notes (hours, links)."""
+    r = c.reason or ""
+    if r.startswith("Pages disagree"):
+        return 0
+    if r.startswith(("Press releases", "Pages state")):
+        return 1
+    if r.startswith(("Changed over time", "The figure on")):
+        return 2
+    return 3
+
+
 def find_conflicts(snaps: list[SnapIndex]) -> list[Conflict]:
     if not snaps:
         return []
-    out = []
-    out += row_conflicts(snaps)
-    out += text_change_conflicts(snaps)
-    out += fact_conflicts(snaps)
-    out += hours_conflict(snaps)
-    out += link_conflicts(snaps)
-    return out
+    out: list[Conflict] = []
+    for detector in (row_conflicts, text_change_conflicts, fact_conflicts, ordinal_conflicts, hours_conflict, link_conflicts):
+        out += detector(snaps)
+    return sorted(out, key=_confidence_tier)     # stable: strongest evidence first
