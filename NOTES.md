@@ -1,0 +1,38 @@
+# Knowledge system: approach notes
+
+## Run
+    python harness/run_eval.py --submission <this folder> --eval eval/public_eval.jsonl
+Pure Python standard library. **No LLM, no paid API, no API keys, no network calls.** Ingest of the five
+snapshots takes about 20 s; an answer takes about 10 ms. The snapshots themselves are not in this repo.
+
+## Approach
+1. **Parse** every page's markdown into retrieval units: *table rows* (cells keyed by their column header,
+   a row label, section context and the table's "effective as of" date) and *text chunks* (with publication
+   date for news/blog pages and the page's links). Navigation/footer lines repeated on >=90 pages are dropped.
+2. **Index** each snapshot separately (BM25, per-snapshot idf). Snapshots are never merged, so "as of"
+   questions are answered from the snapshot that was current on that date.
+3. **Answer**: the question is analysed into term groups (with synonyms) and constraints (term in months/years,
+   dollar amounts matched to tier ranges, model-year ranges, jumbo, IRA/Roth, refinance/purchase, business...).
+   Rows are scored on coverage + constraint fit + a URL authority prior; ties across pages collapse to the row with
+   the newest effective date. Prose answers are chosen at sentence level, near-duplicate sentences are clustered
+   with numbers masked and the newest publication date wins. Hours, link and "how many" intents have dedicated paths.
+4. **Refuse** (`confident=False`, no invented numbers) when: the date is before the first snapshot, the question
+   names an entity the site never mentions, a rate is asked for a product the site has no rate for, or nothing
+   covers the question's key terms.
+5. **Conflicts** (`conflicts()`): (a) the same rate row with different values across pages or snapshots,
+   (b) changed figures in prose on the same page across snapshots, (c) boilerplate facts repeated with different
+   numbers in press releases, (d) branch hours that differ, (e) link targets that changed. Each has `values`,
+   sources and a `resolution`.
+
+## How "current" is decided
+* Default snapshot = the newest one (`taken_on`). With `as_of` (or a date in the question after "as of / back in /
+  at the time"), the latest snapshot with `taken_on <= as_of`.
+* Within a snapshot: newest "effective as of" date, then page authority (/rates and product pages > key pages >
+  PDFs > news/blog > landing pages > calculators, which keep stale copies), then retrieval score.
+* For facts with a publication date (press-release boilerplate), the newest publication date wins.
+* If a fact is absent from the chosen snapshot because its page was removed, the most recent older snapshot that
+  still had it is used. A page that still exists but is silent is *not* overridden.
+
+## Limits
+Heuristics are tuned on the public eval; text-answer wording is extractive, so free-form answers may carry
+extra neighbouring sentences.

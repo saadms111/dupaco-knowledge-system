@@ -1,0 +1,8 @@
+snapshots/
+snapshots_zip/
+results/
+*.zip
+__pycache__/
+*.pyc
+.env
+*.pkl
