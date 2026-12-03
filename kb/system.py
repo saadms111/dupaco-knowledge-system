@@ -7,6 +7,7 @@ from .index import SnapIndex
 from .parse import boilerplate_lines, extract_units
 from .guards import check
 from .qa import QAEngine
+from .textutil import normalize_as_of
 
 try:
     from contract import Answer  # type: ignore
@@ -51,7 +52,7 @@ class KnowledgeBase:
         try:
             if refusal:
                 return Answer(text=refusal, sources=[], confident=False)
-            return self.engine.answer(question, as_of)
+            return self.engine.answer(question, normalize_as_of(as_of))
         except Exception:   # never crash the caller, but never hide the bug either: log it and abstain
             log.exception("answer() failed for %r", question[:120])
             return Answer(text="I couldn't find that on our website. Please contact us.", sources=[], confident=False)

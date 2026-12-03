@@ -55,6 +55,15 @@ class Temporal(unittest.TestCase):
         self.assertIn("2.95%", self.kb.answer("What is the 6 month certificate APY?", as_of="2026-02-01").text)
         self.assertIn("3.50%", self.kb.answer("What is the 6 month certificate APY?", as_of="2026-03-01").text)
 
+    def test_as_of_spellings(self):
+        import datetime
+        old = ("2026-02-01", " 2026-02-01 ", "20260201", "02/01/2026", "February 1, 2026", "2026-02-01T09:30:00Z",
+               datetime.date(2026, 2, 1), "2026-02")
+        for spelling in old:
+            self.assertIn("2.95%", self.kb.answer("What is the 6 month certificate APY?", as_of=spelling).text, spelling)
+        for spelling in (None, "", "   ", "not a date", "2026-13-45"):     # unusable date: fall back to the newest snapshot
+            self.assertIn("3.50%", self.kb.answer("What is the 6 month certificate APY?", as_of=spelling).text, spelling)
+
     def test_as_of_in_question_text(self):
         self.assertIn("2.95%", self.kb.answer("What was the 6 month certificate APY on 2026-01-20?").text)
 

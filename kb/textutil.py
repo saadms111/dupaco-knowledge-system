@@ -159,3 +159,27 @@ def parse_as_of_from_text(q: str) -> str | None:
         nxt = date(yr + (mon == 12), (mon % 12) + 1, 1)
         return date.fromordinal(nxt.toordinal() - 1).isoformat()
     return None
+
+
+def normalize_as_of(value) -> str | None:
+    """Accept the usual spellings of a date and return ISO 'YYYY-MM-DD'; None (= use the newest snapshot) if it
+    is empty or not a date. Handles ' 2026-06-10 ', 20260610, 06/10/2026, 'June 10, 2026', '2026-06', date objects."""
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        value = value.isoformat()
+    text = str(value).strip()
+    if not text:
+        return None
+    m = re.match(r"(\d{4})-?(\d{2})-?(\d{2})(?!\d)", text)
+    if m:
+        try:
+            return date(int(m[1]), int(m[2]), int(m[3])).isoformat()
+        except ValueError:
+            return None
+    m = re.fullmatch(r"(\d{4})-(\d{2})", text)
+    if m and 1 <= int(m[2]) <= 12:                       # month only: the end of that month, like "as of May 2026"
+        yr, mon = int(m[1]), int(m[2])
+        return date.fromordinal(date(yr + (mon == 12), (mon % 12) + 1, 1).toordinal() - 1).isoformat()
+    return parse_as_of_from_text(text)
+
