@@ -69,13 +69,17 @@ class IntentMixin:
 
     # -- hours
     TIME_RE = re.compile(r"\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?", re.I)
-    PLACE_SKIP = {"avenue", "street", "branch", "dupaco", "lobby", "hour", "ave", "road", "drive", "monday", "friday", "saturday", "sunday", "location"}
+    PLACE_SKIP = {"nearest", "closest", "local", "main", "any", "each", "every", "other", "another", "avenue", "street", "branch", "dupaco", "lobby", "hour", "ave", "road", "drive", "monday", "friday", "saturday", "sunday", "location"}
 
     def _answer_hours(self, qi, idx, cands) -> Answer | None:
         place = []
-        for w in re.findall(r"(?<![.?!]\s)(?<!^)\b([A-Z][a-zA-Z]{3,})\b", qi.raw):
+        names = re.findall(r"(?<![.?!]\s)(?<!^)\b([A-Z][a-zA-Z]{3,})\b", qi.raw)
+        # case-insensitive too: "... for the mullan avenue branch" must still be recognised as a named branch
+        for m in re.finditer(r"\b(?:for|at|of|in)\s+(?:the\s+)?((?:[a-z][\w'-]*\s+){1,2})(?:branch|office|location)\b", qi.lower):
+            names += m.group(1).split()
+        for w in names:
             tk = tokenize(w)
-            if tk and tk[0] not in self.PLACE_SKIP and tk[0] not in STOP:
+            if tk and tk[0] not in self.PLACE_SKIP and tk[0] not in STOP and tk[0] not in place:
                 place.append(tk[0])
         blocks = []
         for s, u in cands:

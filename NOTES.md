@@ -47,11 +47,15 @@ gate | `intents.py` link and branch-hours paths | `cite.py` verbatim citation sp
 A text answer is returned only if (1) its most specific question term appears in the answer or its heading context,
 (2) the idf-weighted share of question terms covered is >= 0.55, (3) price questions ("how much / fee / cost") contain
 an amount, and (4) "do you offer X" questions are backed by a product/service page, not an editorial article.
+Wording robustness: greetings, "quick question:" and "could you tell me" are stripped before analysis (`textutil.strip_lead_in`),
+ALL-CAPS input is lower-cased, and a named branch is recognised in any case (so "mullan avenue branch" is refused like
+"Mullan Avenue"). Checked by asking all 40 public questions in 9 rewordings (360 variants; answer-or-abstain and figures
+unchanged) and at every snapshot date (440 calls; no answer cites a snapshot newer than its date).
 Known gap: a lexical gate cannot reject a sentence that shares the key word but not the meaning (e.g. "branch in Texas?"
 is now refused only because the story is on an editorial page).
 
 ## Tests
-    python -m unittest discover -s tests      # synthetic 2-snapshot site: temporal, citations, abstention, security, repo hygiene
+    python -m unittest discover -s tests      # synthetic site: temporal, phrasing, citations, abstention, security, repo hygiene (34 tests)
 
 ## Guardrails
 * `kb/guards.py` refuses, before any retrieval: prompt-injection attempts, requests for private personal data
@@ -70,7 +74,8 @@ flagged as ended. Topical matching was tried and dropped: it hijacked ordinary r
 ## Conflicts: what is detected and how it was checked
 Detectors: same row, different value across pages/snapshots (all rate columns kept: rate and APR); changed figures in prose;
 repeated press-release facts ("22 vs 24 branch office locations"); ordinal counts ("fourth" vs "fifth time"); branch-hour
-schedules; changed link targets. Output is ordered by confidence (a stale copy next to the official value first).
+schedules; changed link targets. Prose conflicts are de-duplicated against figures already reported and sentence fragments are dropped.
+Output is ordered by confidence (a stale copy next to the official value first).
 Self-check: the public eval's stale-trap items name a right and a stale value. 5 of the 9 are detectable at all and all 5 are
 recovered with the right winner; the other 4 name strings (old `info.dupaco.com` links, an "up to 0.35%" claim) that are not in
 any snapshot, so no detector can find them.

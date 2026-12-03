@@ -17,7 +17,34 @@ have has had having get got give tell show please want like would know need find
 just also very much many more most other another per each any currently current right now today
 dupaco's dupaco credit union cu between within above below under over around approximately versus vs
 highest lowest best top maximum minimum cheapest largest greatest smallest least really actually exactly
-please thanks thank hi hello hey""".split())
+please thanks thank hi hello hey quick question questions wondering curious asking regarding concerning kindly""".split())
+
+LEAD_IN = [
+    re.compile(r"^\s*(?:hi|hello|hey|good (?:morning|afternoon|evening))\b[\s,!.:;-]*", re.I),
+    re.compile(r"^\s*(?:i (?:have|got) (?:a|one) )?(?:quick|small|simple|general|one)?\s*questions?(?: for you| here)?\s*[:,.;-]\s*", re.I),
+    re.compile(r"^\s*(?:can|could|would|will) you (?:please |kindly )?(?:tell|show|give|let) me(?: know)?\s+", re.I),
+    re.compile(r"^\s*please\s+(?:tell|let) me know\s+", re.I),
+]
+
+
+def strip_lead_in(q: str) -> str:
+    """Remove greetings / 'quick question:' / 'could you tell me' so the real question starts the text.
+    If the remainder starts with a capitalised name, a stop word keeps it from looking like a sentence start."""
+    out = q
+    for _ in range(3):
+        prev = out
+        for rx in LEAD_IN:
+            out = rx.sub("", out, count=1)
+        if out == prev:
+            break
+    out = out.strip()
+    if not out or out == q.strip():
+        return q
+    m = re.match(r"([A-Z][a-zA-Z]{3,})\b", out)
+    if m and m.group(1).lower() not in STOP:
+        out = "the " + out
+    return out
+
 
 TOKEN_RE = re.compile(r"[a-z0-9]+(?:[./,'][a-z0-9]+)*")
 

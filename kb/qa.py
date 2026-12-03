@@ -16,7 +16,7 @@ from collections import defaultdict
 from .index import SnapIndex
 from .parse import Unit, url_path
 from .cite import MAX_QUOTE, literal_span
-from .textutil import DATE_LONG, STOP, parse_as_of_from_text, stem, tokenize
+from .textutil import DATE_LONG, STOP, parse_as_of_from_text, stem, strip_lead_in, tokenize
 
 try:  # contract types live in the harness; fall back to local copies so the module is importable anywhere
     from contract import Answer, Source  # type: ignore
@@ -242,6 +242,7 @@ class QAEngine(IntentMixin):
         return ""
 
     def _answer1(self, question: str, as_of: str | None, forced) -> Answer:
+        question = strip_lead_in(question.lower() if question.isupper() else question)
         qi = analyze(question)
         asof_src = as_of
         if not asof_src and AS_OF_RE.search(question):
@@ -585,7 +586,8 @@ class QAEngine(IntentMixin):
         asks_price = re.search(r"\bhow much\b|\b(cost|costs|fee|fees|price|charge|charged)\b", qi.lower)
         if asks_price and not re.search(r"\$\s?\d|\d\s?%", text):
             return self._idk("I couldn't find an amount for that on our website, so I don't want to guess. Please contact us.")
-        asks_offer = re.match(r"\s*(do|does|can|could)\b.*\b(offer|have|support|provide|accept)\b|\s*(is|are) there\b", qi.lower)
+        asks_offer = re.match(r"\s*(do|does|can|could)\b.*\b(offer|have|support|provide|accept)\b|\s*(is|are) there\b", qi.lower) \
+            and not qi.how_many and not re.search(r"\b(what|which|where|when|who|how much)\b", qi.lower)
         if asks_offer and not promo and u.prior < 0.9:
             return self._idk("I couldn't confirm that from our product pages, so I don't want to guess. Please contact us.")
         if not self._supported(qi, idx, set(tokenize(text)) | set(tokenize(u.ctx))):

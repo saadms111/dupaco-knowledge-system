@@ -355,6 +355,35 @@ def find_conflicts(snaps: list[SnapIndex]) -> list[Conflict]:
     if not snaps:
         return []
     out: list[Conflict] = []
-    for detector in (row_conflicts, text_change_conflicts, fact_conflicts, ordinal_conflicts, hours_conflict, link_conflicts):
-        out += detector(snaps)
+    seen: set[frozenset] = set()
+    for n, detector in enumerate((row_conflicts, text_change_conflicts, fact_conflicts, ordinal_conflicts, hours_conflict, link_conflicts)):
+        found = detector(snaps)
+        if n:                                   # prose detectors: drop fragments and repeats of figures already reported
+            found = _tidy(found, seen)
+        else:
+            seen |= {s for s in map(_figures, found) if len(s) >= 2}
+        out += found
     return sorted(out, key=_confidence_tier)     # stable: strongest evidence first
+
+
+_FRAGMENT = re.compile(r"^\d{1,2},\s")         # sentence cut at an abbreviation: "30, 2023, to 5,450 ..."
+_FIG = re.compile(r"[\d,]*\.?\d+(?=\s?%)|(?<=\$)[\d,]*\.?\d+")
+
+
+def _figures(c: Conflict) -> frozenset:
+    return frozenset(round(float(n.replace(",", "")), 2) for v in c.values for n in _FIG.findall(v) if n.strip(",."))
+
+
+def _tidy(found: list[Conflict], seen: set) -> list[Conflict]:
+    keep = []
+    for c in found:
+        if _FRAGMENT.match(c.topic):
+            continue
+        c.topic = re.sub(r"\.{2,}$", ".", c.topic)
+        sig = _figures(c)
+        if len(sig) >= 2:
+            if sig in seen:
+                continue
+            seen.add(sig)
+        keep.append(c)
+    return keep
